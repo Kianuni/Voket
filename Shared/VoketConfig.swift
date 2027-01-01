@@ -139,6 +139,28 @@ public struct VocabularyMapping: Equatable, Sendable {
     }
 }
 
+public struct VocabularyEntry: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let wrong: String
+    public let right: String
+
+    public var isMapping: Bool { !wrong.isEmpty }
+
+    public var serializedLine: String {
+        isMapping ? "\(wrong) -> \(right)" : right
+    }
+
+    public init(wrong: String = "", right: String) {
+        let cleanWrong = wrong.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRight = right.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.wrong = cleanWrong
+        self.right = cleanRight
+        self.id = cleanWrong.isEmpty
+            ? "term:\(cleanRight.lowercased())"
+            : "map:\(cleanWrong.lowercased())->\(cleanRight.lowercased())"
+    }
+}
+
 public struct ParsedVocabulary: Equatable, Sendable {
     /// Clean target spellings sent to ASR hotword/corpus bias (never contains the misheard left-hand side).
     public let asrTerms: [String]
@@ -447,6 +469,52 @@ public struct VoketSettings: Codable, Equatable, Sendable {
     /// Clean ASR target vocabulary (excludes left-hand misheard aliases from `wrong -> right` rules).
     public var parsedVocabulary: [String] {
         parsedVocabularyDetail.asrTerms
+    }
+
+    public static func parseVocabularyEntries(_ rawText: String) -> [VocabularyEntry] {
+        let tokenSeparators = CharacterSet(charactersIn: ",，、;；")
+        var seenIDs = Set<String>()
+        var entries: [VocabularyEntry] = []
+
+        func splitMapping(_ entry: String) -> (String, String)? {
+            for arrow in ["->", "=>", "→"] {
+                if let range = entry.range(of: arrow) {
+                    let left = String(entry[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let right = String(entry[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !left.isEmpty && !right.isEmpty {
+                        return (left, right)
+                    }
+                }
+            }
+            return nil
+        }
+
+        for rawLine in rawText.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("//") {
+                continue
+            }
+            for segment in line.components(separatedBy: tokenSeparators) {
+                let item = segment.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !item.isEmpty else { continue }
+                let entry: VocabularyEntry
+                if let (wrong, right) = splitMapping(item) {
+                    guard wrong.count <= 64, right.count <= 64 else { continue }
+                    entry = VocabularyEntry(wrong: wrong, right: right)
+                } else {
+                    guard item.count <= 64 else { continue }
+                    entry = VocabularyEntry(wrong: "", right: item)
+                }
+                if seenIDs.insert(entry.id).inserted {
+                    entries.append(entry)
+                }
+            }
+        }
+        return entries
+    }
+
+    public static func serializeVocabularyEntries(_ entries: [VocabularyEntry]) -> String {
+        entries.map(\.serializedLine).joined(separator: "\n")
     }
 
     public static func parseVocabulary(_ rawText: String) -> ParsedVocabulary {

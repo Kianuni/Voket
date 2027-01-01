@@ -592,6 +592,17 @@ final class VoketTests: XCTestCase {
         XCTAssertEqual(hostResolved.keychainAccessGroup, "ABCDE12345.dev.voket.Voket.XYZ99.shared")
         // Host app and Keyboard extension MUST converge on identical App Group & Keychain Access Group
         XCTAssertEqual(hostResolved, extResolved)
+        // Entry-level lossless round-trip for row-based vocabulary list UI
+        let rows = VoketSettings.parseVocabularyEntries("SwiftPM\n压某 -> YAML\nVoket, SwiftPM")
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertEqual(rows[0], VocabularyEntry(wrong: "", right: "SwiftPM"))
+        XCTAssertEqual(rows[1], VocabularyEntry(wrong: "压某", right: "YAML"))
+        XCTAssertTrue(rows[1].isMapping)
+        XCTAssertEqual(rows[2], VocabularyEntry(wrong: "", right: "Voket"))
+        let roundTrip = VoketSettings.serializeVocabularyEntries(rows)
+        XCTAssertEqual(roundTrip, "SwiftPM\n压某 -> YAML\nVoket")
+        XCTAssertEqual(VoketSettings.parseVocabulary(roundTrip).asrTerms, ["SwiftPM", "YAML", "Voket"])
+        XCTAssertEqual(VoketSettings.parseVocabulary(roundTrip).mappings, [VocabularyMapping(wrong: "压某", right: "YAML")])
     }
 
     func testOfficialPricingEstimatorAndCumulativeUsageTotals() {
