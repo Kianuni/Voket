@@ -65,8 +65,8 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let session: URLSession
     private let chunkTargetBytes = 3_200 // 100 ms @ 16 kHz Int16 mono
-    /// 100 ms trailing silence (1 single 3,200-byte binary frame) so DashScope VAD flushes the final syllable with minimal stop latency.
-    private static let tailSilenceBytes = 3_200
+    /// 150 ms trailing silence (4,800 bytes, <0.3 ms wire send) so DashScope VAD commits fast trailing light syllables cleanly even with 0 ms post-roll.
+    private static let tailSilenceBytes = 4_800
 
     public var onDisplayTextChanged: (@Sendable (String, Bool) -> Void)? {
         get { state.withLock { $0.onDisplayTextChanged } }

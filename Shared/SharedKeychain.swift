@@ -2,7 +2,7 @@ import Foundation
 import Security
 
 /// Shared Keychain wrapper accessible to both the host App and the Keyboard Extension.
-public final class SharedKeychain: @unchecked Sendable {
+public final class SharedKeychain: Sendable {
     public static let shared = SharedKeychain()
 
     public static var defaultService: String {

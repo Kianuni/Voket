@@ -7,6 +7,8 @@ struct HistoryDetailView: View {
     @State private var totals: CumulativeUsageTotals = .zero
 
     var body: some View {
+        let benchmark = LatencyBenchmarkSummary.summarize(entries: history)
+
         List {
             if totals.recordCount > 0 || !history.isEmpty {
                 Section {
@@ -19,8 +21,24 @@ struct HistoryDetailView: View {
                             zeroLabel: totals.successCount > 0 ? "免费" : "¥0.00"
                         )
                     )
+                    if let benchmark {
+                        LabeledContent(
+                            "松手上屏延迟 (P50 / P90)",
+                            value: String(
+                                format: "%.2fs / %.2fs",
+                                Double(benchmark.p50PostStopMs) / 1000.0,
+                                Double(benchmark.p90PostStopMs) / 1000.0
+                            )
+                        )
+                        if let micP50 = benchmark.p50MicStartupMs {
+                            LabeledContent("起麦就绪中位数 (P50)", value: "\(micP50) ms")
+                        }
+                        if let peakMB = benchmark.peakMemoryMB {
+                            LabeledContent("键盘进程峰值内存", value: String(format: "%.1f MB", peakMB))
+                        }
+                    }
                 } footer: {
-                    Text("按各服务商官方标准刊例价估算（含语音时长与文本 Token，不含新人免费额度或折扣），失败记录不计费。")
+                    Text("费用按各服务商官方标准刊例价估算（失败记录不计费）；延迟与物理内存水位取自最近 \(history.count) 条真机记录。")
                 }
             }
 
@@ -40,7 +58,7 @@ struct HistoryDetailView: View {
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
-                            if let detailLine = formatUsageAndCost(item) {
+                            if let detailLine = formatUsageCostAndTelemetry(item) {
                                 Text(detailLine)
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.tertiary)
@@ -111,7 +129,8 @@ struct HistoryDetailView: View {
 
     private func formatMetrics(_ entry: DictationHistoryEntry) -> String {
         let audio = String(format: "%.1fs语音", entry.audioSeconds)
-        let total = String(format: "%.2fs", Double(entry.totalMs) / 1000.0)
+        let effectiveMs = entry.postStopMs ?? entry.totalMs
+        let total = String(format: "%.2fs", Double(effectiveMs) / 1000.0)
         if entry.cleanupMs > 0 {
             let asr = String(format: "%.2f", Double(entry.asrMs) / 1000.0)
             let clean = String(format: "%.2f", Double(entry.cleanupMs) / 1000.0)
@@ -120,7 +139,7 @@ struct HistoryDetailView: View {
         return "\(audio) · \(total)"
     }
 
-    private func formatUsageAndCost(_ entry: DictationHistoryEntry) -> String? {
+    private func formatUsageCostAndTelemetry(_ entry: DictationHistoryEntry) -> String? {
         if let err = entry.errorMessage, !err.isEmpty { return nil }
         var segments: [String] = []
         if let total = entry.totalTokens, total > 0 {
@@ -134,8 +153,17 @@ struct HistoryDetailView: View {
             }
         }
         let cost = entry.resolvedCost
-        let costText = cost.formatted(zeroLabel: "免费", prefix: "≈ ")
-        segments.append(costText)
+        segments.append(cost.formatted(zeroLabel: "免费", prefix: "≈ "))
+
+        if let micMs = entry.micStartupMs {
+            segments.append("起麦 \(micMs)ms")
+        }
+        if let firstMs = entry.firstPartialMs {
+            segments.append("首字 \(firstMs)ms")
+        }
+        if let memMB = entry.residentMemoryMB {
+            segments.append(String(format: "%.1fMB", memMB))
+        }
         return segments.joined(separator: " · ")
     }
 }

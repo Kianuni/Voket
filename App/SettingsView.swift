@@ -3,85 +3,23 @@ import SwiftUI
 import UIKit
 
 struct SettingsView: View {
-    private enum VendorTab: String, CaseIterable, Identifiable {
-        case gemini
-        case dashscope
-        case siliconFlow
-        case otherCompatible
-
-        var id: String { rawValue }
-
-        var title: String {
-            switch self {
-            case .gemini: "Google Gemini"
-            case .dashscope: "阿里云百炼"
-            case .siliconFlow: "硅基流动"
-            case .otherCompatible: "Groq / 更多"
-            }
-        }
-
-        var badge: String {
-            switch self {
-            case .gemini: "流式 SMART"
-            case .dashscope: "国内直连流式"
-            case .siliconFlow: "国内开源极速"
-            case .otherCompatible: "Whisper · Voxtral"
-            }
-        }
-    }
-
-    private enum CompatibleHostPreset: String, CaseIterable, Identifiable {
-        case groq
-        case mistral
-        case openAI
-        case custom
-
-        var id: String { rawValue }
-
-        var title: String {
-            switch self {
-            case .groq: "Groq"
-            case .mistral: "Mistral Voxtral"
-            case .openAI: "OpenAI"
-            case .custom: "自定义地址"
-            }
-        }
-    }
-
-    private let store = VoketConfigStore.shared
-    private let historyStore = DictationHistoryStore.shared
-    private let client = CloudDictationClient()
-
-    @State private var settings: VoketSettings = VoketConfigStore.shared.loadSettings()
-    @State private var asrAPIKey: String = ""
-    @State private var cleanupAPIKey: String = ""
-
-    @State private var isEditingAPIKey = false
-    @State private var revealAPIKey = false
-    @State private var showAdvancedOptions = false
-
-    @State private var micPermission = AVAudioApplication.shared.recordPermission
-    @State private var testInputText = ""
-
-    @State private var isTestingConnection = false
-    @State private var connectionResultMessage = ""
-    @State private var connectionResultIsError = false
-
-    @State private var history: [DictationHistoryEntry] = []
+    @State private var vm = SettingsViewModel()
 
     var body: some View {
+        @Bindable var vm = vm
+
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
                     heroHeader
 
-                    if micPermission != .granted {
+                    if vm.micPermission != .granted {
                         onboardingPermissionCard
                     }
 
-                    unifiedEngineAndKeyCard
-                    tryKeyboardCard
-                    toolsAndSystemCard
+                    unifiedEngineAndKeyCard(vm: $vm)
+                    tryKeyboardCard(vm: $vm)
+                    toolsAndSystemCard(vm: $vm)
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 8)
@@ -91,22 +29,19 @@ struct SettingsView: View {
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
-                reloadFromStore()
+                vm.reloadFromStore()
             }
-            .onChange(of: settings) { _, newValue in
-                store.saveSettings(newValue)
+            .onChange(of: vm.settings) { _, _ in
+                vm.persistSettings()
             }
-            .onChange(of: settings.asrProvider) { _, newProvider in
-                syncLoadedKeys(provider: newProvider, baseURL: settings.asrBaseURL)
+            .onChange(of: vm.settings.asrProvider) { _, newProvider in
+                vm.syncLoadedKeys(provider: newProvider, baseURL: vm.settings.asrBaseURL)
             }
-            .onChange(of: settings.asrBaseURL) { _, newBase in
-                syncLoadedKeys(provider: settings.asrProvider, baseURL: newBase)
+            .onChange(of: vm.settings.asrBaseURL) { _, newBase in
+                vm.syncLoadedKeys(provider: vm.settings.asrProvider, baseURL: newBase)
             }
-            .onChange(of: settings.cleanupProvider) { _, newProvider in
-                let override = store.cleanupOverrideAPIKey()
-                cleanupAPIKey = override.isEmpty
-                    ? store.apiKey(for: newProvider, baseURL: settings.effectiveCleanupBaseURL)
-                    : override
+            .onChange(of: vm.settings.cleanupProvider) { _, _ in
+                vm.syncCleanupKey()
             }
         }
         .tint(.primary)
@@ -122,7 +57,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Voket")
                     .font(.system(size: 23, weight: .bold))
-                Text(settings.shortStatusBadge)
+                Text(vm.settings.shortStatusBadge)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -132,9 +67,9 @@ struct SettingsView: View {
 
             HStack(spacing: 5) {
                 Circle()
-                    .fill(isReadyToDictate ? Color.green : Color.orange)
+                    .fill(vm.isReadyToDictate ? Color.green : Color.orange)
                     .frame(width: 7, height: 7)
-                Text(isReadyToDictate ? "已就绪" : (micPermission != .granted ? "待授权" : "待填 Key"))
+                Text(vm.isReadyToDictate ? "已就绪" : (vm.micPermission != .granted ? "待授权" : "待填 Key"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
             }
@@ -145,7 +80,7 @@ struct SettingsView: View {
         .padding(.top, 4)
     }
 
-    // MARK: - 2. First-Run Mic Onboarding (Auto-Hides Once Granted)
+    // MARK: - 2. First-Run Mic Onboarding
 
     private var onboardingPermissionCard: some View {
         HStack(spacing: 12) {
@@ -165,7 +100,7 @@ struct SettingsView: View {
             Spacer()
 
             Button("立即授权") {
-                requestMicPermission()
+                vm.requestMicPermission()
             }
             .font(.caption.weight(.semibold))
             .padding(.horizontal, 13)
@@ -179,19 +114,18 @@ struct SettingsView: View {
 
     // MARK: - 3. Unified "Select Vendor -> Fill Key -> Pick Mode & Model -> Test" Card
 
-    private var unifiedEngineAndKeyCard: some View {
-        let currentTab = activeVendorTab
+    private func unifiedEngineAndKeyCard(vm: Bindable<SettingsViewModel>) -> some View {
+        let currentTab = self.vm.activeVendorTab
 
         return VStack(alignment: .leading, spacing: 14) {
-            // Step A: 2x2 Vendor Grid with live key-ready indicator dots
             HStack {
                 Text("1. 选择服务商与密钥")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                if let portalURL = keyPortalURL(for: currentTab) {
+                if let portalURL = self.vm.keyPortalURL(for: currentTab) {
                     Link(destination: portalURL) {
                         HStack(spacing: 3) {
-                            Text("获取 \(settings.asrShortVendorName) Key")
+                            Text("获取 \(self.vm.settings.asrShortVendorName) Key")
                             Image(systemName: "arrow.up.right")
                         }
                         .font(.caption.weight(.medium))
@@ -203,9 +137,9 @@ struct SettingsView: View {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 9), GridItem(.flexible(), spacing: 9)], spacing: 9) {
                 ForEach(VendorTab.allCases) { tab in
                     let isSelected = (tab == currentTab)
-                    let keyReady = hasSavedKey(for: tab)
+                    let keyReady = self.vm.hasSavedKey(for: tab)
                     Button {
-                        selectVendorTab(tab)
+                        self.vm.selectVendorTab(tab)
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
@@ -239,34 +173,31 @@ struct SettingsView: View {
                 }
             }
 
-            // Sub-selector when "Groq / 更多" is active
             if currentTab == .otherCompatible {
-                compatibleHostPickerSection
+                compatibleHostPickerSection(vm: vm)
             } else if currentTab == .dashscope {
                 dashscopeRegionBar
             }
 
-            // Step B: Inline API Key Row (Auto-expands when missing, compact 1-line summary when saved)
-            inlineAPIKeyBox
+            inlineAPIKeyBox(vm: vm)
 
             Divider()
 
-            // Step C: Pipeline Mode + Recommended Model Chips (Filtered to valid modes for this vendor)
-            inlineModeAndModelSection(for: currentTab)
+            inlineModeAndModelSection(for: currentTab, vm: vm)
         }
         .padding(16)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
-    private var compatibleHostPickerSection: some View {
-        let activeHost = currentCompatibleHost
+    private func compatibleHostPickerSection(vm: Bindable<SettingsViewModel>) -> some View {
+        let activeHost = self.vm.currentCompatibleHost
         return VStack(alignment: .leading, spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 7) {
                     ForEach(CompatibleHostPreset.allCases) { host in
                         let selected = (host == activeHost)
                         Button {
-                            applyCompatibleHost(host)
+                            self.vm.applyCompatibleHost(host)
                         } label: {
                             Text(host.title)
                                 .font(.caption.weight(.semibold))
@@ -283,7 +214,7 @@ struct SettingsView: View {
             }
 
             if activeHost == .custom {
-                TextField("https://api.example.com/v1", text: $settings.asrBaseURL)
+                TextField("https://api.example.com/v1", text: vm.settings.asrBaseURL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
@@ -295,7 +226,7 @@ struct SettingsView: View {
     }
 
     private var dashscopeRegionBar: some View {
-        let isIntl = settings.asrBaseURL.lowercased().contains("dashscope-intl")
+        let isIntl = vm.settings.asrBaseURL.lowercased().contains("dashscope-intl")
         return HStack(spacing: 8) {
             Text("接入地域")
                 .font(.caption)
@@ -304,11 +235,7 @@ struct SettingsView: View {
             ForEach([("国内北京 (推荐)", "https://dashscope.aliyuncs.com", !isIntl),
                      ("国际新加坡", "https://dashscope-intl.aliyuncs.com", isIntl)], id: \.0) { label, url, active in
                 Button {
-                    settings.asrBaseURL = url
-                    if settings.shareProviderForCleanup {
-                        settings.cleanupBaseURL = url
-                    }
-                    connectionResultMessage = ""
+                    vm.selectDashScopeBaseURL(url)
                 } label: {
                     Text(label)
                         .font(.caption2.weight(.semibold))
@@ -322,17 +249,16 @@ struct SettingsView: View {
         }
     }
 
-    private var inlineAPIKeyBox: some View {
+    private func inlineAPIKeyBox(vm: Bindable<SettingsViewModel>) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if hasAPIKey && !isEditingAPIKey {
-                // Compact verified state when key is already saved
+            if self.vm.hasAPIKey && !self.vm.isEditingAPIKey {
                 HStack(spacing: 8) {
                     Image(systemName: "key.fill")
                         .font(.caption)
                         .foregroundStyle(.green)
-                    Text("\(settings.asrShortVendorName) Key")
+                    Text("\(self.vm.settings.asrShortVendorName) Key")
                         .font(.caption.weight(.semibold))
-                    Text(maskedKeyPreview(asrAPIKey))
+                    Text(self.vm.maskedKeyPreview(self.vm.asrAPIKey))
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -341,7 +267,7 @@ struct SettingsView: View {
 
                     Button("换 Key") {
                         withAnimation(.snappy(duration: 0.2)) {
-                            isEditingAPIKey = true
+                            self.vm.isEditingAPIKey = true
                         }
                     }
                     .font(.caption.weight(.medium))
@@ -353,16 +279,15 @@ struct SettingsView: View {
                 .padding(.vertical, 10)
                 .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             } else {
-                // Expanded inline editor (shown automatically whenever the selected vendor has no saved key!)
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Label("填写 \(settings.asrShortVendorName) API Key", systemImage: "key.fill")
+                        Label("填写 \(self.vm.settings.asrShortVendorName) API Key", systemImage: "key.fill")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(hasAPIKey ? Color.primary : Color.orange)
+                            .foregroundStyle(self.vm.hasAPIKey ? Color.primary : Color.orange)
                         Spacer()
-                        if !asrAPIKey.isEmpty {
-                            Button(revealAPIKey ? "隐藏" : "显示") {
-                                revealAPIKey.toggle()
+                        if !self.vm.asrAPIKey.isEmpty {
+                            Button(self.vm.revealAPIKey ? "隐藏" : "显示") {
+                                self.vm.revealAPIKey.toggle()
                             }
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -371,30 +296,29 @@ struct SettingsView: View {
 
                     HStack(spacing: 8) {
                         Group {
-                            if revealAPIKey {
-                                TextField(keyPlaceholder, text: $asrAPIKey)
+                            if self.vm.revealAPIKey {
+                                TextField(self.vm.keyPlaceholder, text: vm.asrAPIKey)
                             } else {
-                                SecureField(keyPlaceholder, text: $asrAPIKey)
+                                SecureField(self.vm.keyPlaceholder, text: vm.asrAPIKey)
                             }
                         }
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.system(.callout, design: .monospaced))
-                        .onChange(of: asrAPIKey) { _, newValue in
-                            let clean = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                            store.setAPIKey(clean, for: settings.asrProvider, baseURL: settings.asrBaseURL)
+                        .onChange(of: self.vm.asrAPIKey) { _, newValue in
+                            self.vm.saveASRAPIKey(newValue)
                         }
 
                         Button {
                             if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
                                !clip.isEmpty {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                asrAPIKey = clip
-                                store.setAPIKey(clip, for: settings.asrProvider, baseURL: settings.asrBaseURL)
+                                self.vm.asrAPIKey = clip
+                                self.vm.saveASRAPIKey(clip)
                                 withAnimation(.snappy(duration: 0.2)) {
-                                    isEditingAPIKey = false
+                                    self.vm.isEditingAPIKey = false
                                 }
-                                runConnectivityTest()
+                                self.vm.runConnectivityTest()
                             }
                         } label: {
                             Text("粘贴并测试")
@@ -410,19 +334,17 @@ struct SettingsView: View {
                     .padding(.vertical, 8)
                     .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-                    if hasAPIKey {
+                    if self.vm.hasAPIKey {
                         HStack {
                             Button("完成") {
                                 withAnimation(.snappy(duration: 0.2)) {
-                                    isEditingAPIKey = false
+                                    self.vm.isEditingAPIKey = false
                                 }
                             }
                             .font(.caption.weight(.semibold))
 
                             Button("清空此 Key", role: .destructive) {
-                                asrAPIKey = ""
-                                store.setAPIKey("", for: settings.asrProvider, baseURL: settings.asrBaseURL)
-                                connectionResultMessage = ""
+                                self.vm.clearCurrentAPIKey()
                             }
                             .font(.caption)
                             .padding(.leading, 8)
@@ -436,14 +358,14 @@ struct SettingsView: View {
                 .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
             }
 
-            if !connectionResultMessage.isEmpty {
+            if !self.vm.connectionResultMessage.isEmpty {
                 HStack(spacing: 5) {
-                    Image(systemName: connectionResultIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    Image(systemName: self.vm.connectionResultIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                         .font(.caption)
-                    Text(connectionResultMessage)
+                    Text(self.vm.connectionResultMessage)
                         .font(.caption)
                 }
-                .foregroundStyle(connectionResultIsError ? Color.red : Color.green)
+                .foregroundStyle(self.vm.connectionResultIsError ? Color.red : Color.green)
                 .padding(.horizontal, 4)
             }
         }
@@ -451,17 +373,17 @@ struct SettingsView: View {
 
     private var connectivityTestButton: some View {
         Button {
-            runConnectivityTest()
+            vm.runConnectivityTest()
         } label: {
             HStack(spacing: 4) {
-                if isTestingConnection {
+                if vm.isTestingConnection {
                     ProgressView()
                         .controlSize(.mini)
                 } else {
                     Image(systemName: "bolt.horizontal.fill")
                         .font(.caption2)
                 }
-                Text(isTestingConnection ? "测试中" : "测试")
+                Text(vm.isTestingConnection ? "测试中" : "测试")
                     .font(.caption.weight(.semibold))
             }
             .padding(.horizontal, 10)
@@ -470,28 +392,28 @@ struct SettingsView: View {
             .foregroundStyle(Color(.systemBackground))
         }
         .buttonStyle(.plain)
-        .disabled(isTestingConnection || !hasAPIKey)
-        .opacity(hasAPIKey ? 1.0 : 0.45)
+        .disabled(vm.isTestingConnection || !vm.hasAPIKey)
+        .opacity(vm.hasAPIKey ? 1.0 : 0.45)
     }
 
     @ViewBuilder
-    private func inlineModeAndModelSection(for tab: VendorTab) -> some View {
-        let supportedModes = availableModes(for: tab)
+    private func inlineModeAndModelSection(for tab: VendorTab, vm: Bindable<SettingsViewModel>) -> some View {
+        let supportedModes = self.vm.availableModes(for: tab)
 
         VStack(alignment: .leading, spacing: 11) {
             HStack {
                 Text("2. 识别模式与模型")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                Text(modeLatencyHint(for: settings.pipelineMode))
+                Text(ProviderCatalog.modeLatencyHint(for: self.vm.settings.pipelineMode))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
 
             if supportedModes.count > 1 {
                 Picker("识别模式", selection: Binding(
-                    get: { settings.pipelineMode },
-                    set: { switchPipelineMode($0, within: tab) }
+                    get: { self.vm.settings.pipelineMode },
+                    set: { self.vm.switchPipelineMode($0, within: tab) }
                 )) {
                     ForEach(supportedModes) { mode in
                         Text(mode.displayName).tag(mode)
@@ -500,27 +422,32 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
             }
 
-            // Primary ASR / Multimodal Model Chips
             VStack(alignment: .leading, spacing: 6) {
-                Text(settings.pipelineMode == .directMultimodal ? "多模态直出模型" : "语音识别模型")
+                Text(self.vm.settings.pipelineMode == .directMultimodal ? "多模态直出模型" : "语音识别模型")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
-                        ForEach(suggestedASRModels(for: settings.asrProvider, baseURL: settings.asrBaseURL, mode: settings.pipelineMode), id: \.self) { model in
-                            modelChip(title: model, isSelected: settings.asrModel == model) {
-                                settings.asrModel = model
-                                connectionResultMessage = ""
+                        ForEach(
+                            ProviderCatalog.suggestedASRModels(
+                                for: self.vm.settings.asrProvider,
+                                baseURL: self.vm.settings.asrBaseURL,
+                                mode: self.vm.settings.pipelineMode
+                            ),
+                            id: \.self
+                        ) { model in
+                            modelChip(title: model, isSelected: self.vm.settings.asrModel == model) {
+                                self.vm.settings.asrModel = model
+                                self.vm.connectionResultMessage = ""
                             }
                         }
                     }
                 }
             }
 
-            // Streaming SMART / Disfluency toggle
-            if settings.pipelineMode == .realtimeStreaming {
-                Toggle(isOn: $settings.enableLiveSmartMode) {
+            if self.vm.settings.pipelineMode == .realtimeStreaming {
+                Toggle(isOn: vm.settings.enableLiveSmartMode) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("口语顺滑去口癖 (SMART)")
                             .font(.footnote.weight(.medium))
@@ -531,19 +458,24 @@ struct SettingsView: View {
                 }
             }
 
-            // Stage 2 Cleanup Model Chips when in Two-Stage mode
-            if settings.pipelineMode == .twoStage {
+            if self.vm.settings.pipelineMode == .twoStage {
                 VStack(alignment: .leading, spacing: 7) {
-                    Toggle("第二阶段大模型整理（去改口与排版）", isOn: $settings.enableCleanupInTwoStage)
+                    Toggle("第二阶段大模型整理（去改口与排版）", isOn: vm.settings.enableCleanupInTwoStage)
                         .font(.footnote.weight(.medium))
 
-                    if settings.enableCleanupInTwoStage {
+                    if self.vm.settings.enableCleanupInTwoStage {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 7) {
-                                ForEach(suggestedCleanupModels(for: settings.effectiveCleanupProvider, baseURL: settings.effectiveCleanupBaseURL), id: \.self) { model in
-                                    modelChip(title: model, isSelected: settings.cleanupModel == model) {
-                                        settings.cleanupModel = model
-                                        connectionResultMessage = ""
+                                ForEach(
+                                    ProviderCatalog.suggestedCleanupModels(
+                                        for: self.vm.settings.effectiveCleanupProvider,
+                                        baseURL: self.vm.settings.effectiveCleanupBaseURL
+                                    ),
+                                    id: \.self
+                                ) { model in
+                                    modelChip(title: model, isSelected: self.vm.settings.cleanupModel == model) {
+                                        self.vm.settings.cleanupModel = model
+                                        self.vm.connectionResultMessage = ""
                                     }
                                 }
                             }
@@ -552,14 +484,13 @@ struct SettingsView: View {
                 }
             }
 
-            // Collapsible geek options (custom model IDs, language lock, cross-vendor Stage 2)
-            DisclosureGroup(isExpanded: $showAdvancedOptions) {
+            DisclosureGroup(isExpanded: vm.showAdvancedOptions) {
                 VStack(alignment: .leading, spacing: 10) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("自定义语音模型 ID")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
-                        TextField("输入模型 ID", text: $settings.asrModel)
+                        TextField("输入模型 ID", text: vm.settings.asrModel)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .font(.system(.caption, design: .monospaced))
@@ -567,12 +498,12 @@ struct SettingsView: View {
                             .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
 
-                    if settings.pipelineMode == .twoStage && settings.enableCleanupInTwoStage {
+                    if self.vm.settings.pipelineMode == .twoStage && self.vm.settings.enableCleanupInTwoStage {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("自定义整理模型 ID")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
-                            TextField("输入整理模型 ID", text: $settings.cleanupModel)
+                            TextField("输入整理模型 ID", text: vm.settings.cleanupModel)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .font(.system(.caption, design: .monospaced))
@@ -580,32 +511,32 @@ struct SettingsView: View {
                                 .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
 
-                        Toggle("整理复用同一服务商与 Key", isOn: $settings.shareProviderForCleanup)
+                        Toggle("整理复用同一服务商与 Key", isOn: vm.settings.shareProviderForCleanup)
                             .font(.caption)
 
-                        if !settings.shareProviderForCleanup {
-                            Picker("整理服务商", selection: $settings.cleanupProvider) {
+                        if !self.vm.settings.shareProviderForCleanup {
+                            Picker("整理服务商", selection: vm.settings.cleanupProvider) {
                                 ForEach(CloudProviderKind.allCases) { p in
                                     Text(p.shortName).tag(p)
                                 }
                             }
                             .font(.caption)
 
-                            TextField("整理 Base URL", text: $settings.cleanupBaseURL)
+                            TextField("整理 Base URL", text: vm.settings.cleanupBaseURL)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .font(.system(.caption, design: .monospaced))
                                 .padding(8)
                                 .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-                            SecureField("整理独立 API Key（留空则读取对应服务商 Key）", text: $cleanupAPIKey)
+                            SecureField("整理独立 API Key（留空则读取对应服务商 Key）", text: vm.cleanupAPIKey)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .font(.system(.caption, design: .monospaced))
                                 .padding(8)
                                 .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .onChange(of: cleanupAPIKey) { _, val in
-                                    store.setCleanupOverrideAPIKey(val.trimmingCharacters(in: .whitespacesAndNewlines))
+                                .onChange(of: self.vm.cleanupAPIKey) { _, val in
+                                    self.vm.saveCleanupOverrideAPIKey(val)
                                 }
                         }
                     }
@@ -614,7 +545,7 @@ struct SettingsView: View {
                         Text("识别语言偏好")
                             .font(.caption)
                         Spacer()
-                        Picker("识别语言偏好", selection: $settings.languageHint) {
+                        Picker("识别语言偏好", selection: vm.settings.languageHint) {
                             Text("自动检测").tag("")
                             Text("中文").tag("zh")
                             Text("英文").tag("en")
@@ -623,7 +554,7 @@ struct SettingsView: View {
                         .labelsHidden()
                     }
 
-                    Toggle("英文单词结尾自动补空格", isOn: $settings.appendTrailingSpaceForLatin)
+                    Toggle("英文单词结尾自动补空格", isOn: vm.settings.appendTrailingSpaceForLatin)
                         .font(.caption)
                 }
                 .padding(.top, 8)
@@ -649,24 +580,24 @@ struct SettingsView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - 4. Interactive Try-It Card (Immediately Below Setup!)
+    // MARK: - 4. Interactive Try-It Card
 
-    private var tryKeyboardCard: some View {
+    private func tryKeyboardCard(vm: Bindable<SettingsViewModel>) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("3. 立即试打")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                if !testInputText.isEmpty {
+                if !self.vm.testInputText.isEmpty {
                     Button("清空") {
-                        testInputText = ""
+                        self.vm.testInputText = ""
                     }
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                 }
             }
 
-            TextField("点此唤起键盘，切到 Voket 开口即打字…", text: $testInputText, axis: .vertical)
+            TextField("点此唤起键盘，切到 Voket 开口即打字…", text: vm.testInputText, axis: .vertical)
                 .lineLimit(2...5)
                 .font(.body)
                 .padding(12)
@@ -680,10 +611,10 @@ struct SettingsView: View {
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
-    // MARK: - 5. Secondary Tools (Vocabulary, History, System Keyboard Jump)
+    // MARK: - 5. Secondary Tools
 
-    private var toolsAndSystemCard: some View {
-        let vocabDetail = settings.parsedVocabularyDetail
+    private func toolsAndSystemCard(vm: Bindable<SettingsViewModel>) -> some View {
+        let vocabDetail = self.vm.settings.parsedVocabularyDetail
         let vocabSubtitle: String = {
             if vocabDetail.isEmpty {
                 return "支持专词与「错词 -> 正确词」映射"
@@ -694,16 +625,16 @@ struct SettingsView: View {
             return "已配置 \(vocabDetail.asrTerms.count) 个热词 · \(vocabDetail.mappings.count) 条纠错映射"
         }()
 
-        let totalTok = history.compactMap(\.totalTokens).reduce(0, +)
+        let totalTok = self.vm.history.compactMap(\.totalTokens).reduce(0, +)
         let historySubtitle: String = {
-            if history.isEmpty { return "查看每次识别耗时与 Token 明细" }
-            if totalTok > 0 { return "最近 \(history.count) 条 · 累计 \(totalTok) tok" }
-            return "最近 \(history.count) 条记录"
+            if self.vm.history.isEmpty { return "查看每次识别耗时与 Token 明细" }
+            if totalTok > 0 { return "最近 \(self.vm.history.count) 条 · 累计 \(totalTok) tok" }
+            return "最近 \(self.vm.history.count) 条记录"
         }()
 
         return VStack(spacing: 0) {
             NavigationLink {
-                PromptAndVocabularyView(settings: $settings)
+                PromptAndVocabularyView(settings: vm.settings)
             } label: {
                 toolRow(
                     icon: "character.book.closed.fill",
@@ -715,7 +646,7 @@ struct SettingsView: View {
             Divider().padding(.leading, 48)
 
             NavigationLink {
-                HistoryDetailView(history: $history, historyStore: historyStore)
+                HistoryDetailView(history: vm.history, historyStore: self.vm.historyStore)
             } label: {
                 toolRow(
                     icon: "clock.arrow.circlepath",
@@ -770,308 +701,5 @@ struct SettingsView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 13)
         .contentShape(Rectangle())
-    }
-
-    // MARK: - State & Routing Helpers
-
-    private var activeVendorTab: VendorTab {
-        switch settings.asrProvider {
-        case .gemini:
-            return .gemini
-        case .dashscope:
-            return .dashscope
-        case .openAICompatible:
-            return settings.asrBaseURL.lowercased().contains("siliconflow") ? .siliconFlow : .otherCompatible
-        }
-    }
-
-    private var currentCompatibleHost: CompatibleHostPreset {
-        let lower = settings.asrBaseURL.lowercased()
-        if lower.contains("groq.com") { return .groq }
-        if lower.contains("mistral.ai") { return .mistral }
-        if lower.contains("openai.com") { return .openAI }
-        return .custom
-    }
-
-    private var hasAPIKey: Bool {
-        !asrAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private var isReadyToDictate: Bool {
-        micPermission == .granted && hasAPIKey
-    }
-
-    private var keyPlaceholder: String {
-        switch activeVendorTab {
-        case .gemini: "粘贴 AIza... 密钥"
-        case .dashscope: "粘贴百炼 sk-... 密钥"
-        case .siliconFlow: "粘贴硅基流动 sk-... 密钥"
-        case .otherCompatible: "粘贴对应平台 API Key"
-        }
-    }
-
-    private func hasSavedKey(for tab: VendorTab) -> Bool {
-        switch tab {
-        case .gemini:
-            return !store.apiKey(for: .gemini, baseURL: "https://generativelanguage.googleapis.com").isEmpty
-        case .dashscope:
-            return !store.apiKey(for: .dashscope, baseURL: "https://dashscope.aliyuncs.com").isEmpty
-        case .siliconFlow:
-            return !store.apiKey(for: .openAICompatible, baseURL: "https://api.siliconflow.cn/v1").isEmpty
-        case .otherCompatible:
-            let candidates = [
-                "https://api.groq.com/openai/v1",
-                "https://api.mistral.ai/v1",
-                "https://api.openai.com/v1",
-                settings.asrBaseURL,
-            ]
-            return candidates.contains { !store.apiKey(for: .openAICompatible, baseURL: $0).isEmpty }
-        }
-    }
-
-    private func keyPortalURL(for tab: VendorTab) -> URL? {
-        switch tab {
-        case .gemini:
-            return URL(string: "https://aistudio.google.com/api-keys")
-        case .dashscope:
-            return URL(string: "https://bailian.console.aliyun.com/?tab=model#/api-key")
-        case .siliconFlow:
-            return URL(string: "https://cloud.siliconflow.cn/account/ak")
-        case .otherCompatible:
-            switch currentCompatibleHost {
-            case .groq: return URL(string: "https://console.groq.com/keys")
-            case .mistral: return URL(string: "https://console.mistral.ai/api-keys")
-            case .openAI: return URL(string: "https://platform.openai.com/api-keys")
-            case .custom: return nil
-            }
-        }
-    }
-
-    private func selectVendorTab(_ tab: VendorTab) {
-        guard tab != activeVendorTab else { return }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        connectionResultMessage = ""
-
-        switch tab {
-        case .gemini:
-            settings.applyPreset(.geminiLiveStream)
-        case .dashscope:
-            settings.applyPreset(.dashscopeLiveStream)
-        case .siliconFlow:
-            settings.applyPreset(.siliconFlowSenseVoice)
-        case .otherCompatible:
-            settings.applyPreset(.groqFast)
-        }
-
-        syncLoadedKeys(provider: settings.asrProvider, baseURL: settings.asrBaseURL)
-    }
-
-    private func applyCompatibleHost(_ host: CompatibleHostPreset) {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        connectionResultMessage = ""
-        switch host {
-        case .groq:
-            settings.applyPreset(.groqFast)
-        case .mistral:
-            settings.pipelineMode = .twoStage
-            settings.asrProvider = .openAICompatible
-            settings.asrBaseURL = "https://api.mistral.ai/v1"
-            settings.asrModel = "voxtral-mini-latest"
-            settings.shareProviderForCleanup = true
-            settings.cleanupProvider = .openAICompatible
-            settings.cleanupBaseURL = "https://api.mistral.ai/v1"
-            settings.cleanupModel = "ministral-8b-latest"
-        case .openAI:
-            settings.applyPreset(.openAI)
-        case .custom:
-            settings.pipelineMode = .twoStage
-            settings.asrProvider = .openAICompatible
-            if settings.asrBaseURL.contains("groq.com")
-                || settings.asrBaseURL.contains("mistral.ai")
-                || settings.asrBaseURL.contains("openai.com")
-                || settings.asrBaseURL.contains("siliconflow") {
-                settings.asrBaseURL = ""
-            }
-        }
-        syncLoadedKeys(provider: settings.asrProvider, baseURL: settings.asrBaseURL)
-    }
-
-    private func availableModes(for tab: VendorTab) -> [PipelineMode] {
-        switch tab {
-        case .gemini, .dashscope:
-            return [.realtimeStreaming, .twoStage, .directMultimodal]
-        case .siliconFlow:
-            return [.twoStage]
-        case .otherCompatible:
-            return currentCompatibleHost == .openAI ? [.twoStage, .directMultimodal] : [.twoStage]
-        }
-    }
-
-    private func switchPipelineMode(_ newMode: PipelineMode, within tab: VendorTab) {
-        connectionResultMessage = ""
-        settings.pipelineMode = newMode
-        switch tab {
-        case .gemini:
-            switch newMode {
-            case .realtimeStreaming:
-                settings.asrModel = "gemini-transcribe-live-1"
-            case .directMultimodal:
-                settings.asrModel = "gemini-3.5-flash-lite"
-            case .twoStage:
-                settings.asrModel = "gemini-transcribe-1"
-                settings.enableCleanupInTwoStage = true
-                if settings.cleanupModel.isEmpty { settings.cleanupModel = "gemini-3.5-flash-lite" }
-            }
-        case .dashscope:
-            switch newMode {
-            case .realtimeStreaming:
-                settings.asrModel = "qwen-audio-4-asr-streaming"
-            case .directMultimodal:
-                settings.asrModel = "qwen3-omni-flash"
-            case .twoStage:
-                settings.asrModel = "qwen-audio-4-asr"
-                settings.enableCleanupInTwoStage = true
-                if settings.cleanupModel.isEmpty || settings.cleanupModel.lowercased() == "qwen-turbo" {
-                    settings.cleanupModel = "qwen-flash"
-                }
-            }
-        case .siliconFlow:
-            settings.pipelineMode = .twoStage
-            settings.asrModel = "FunAudioLLM/SenseVoiceSmall"
-            settings.cleanupModel = "Qwen/Qwen2.5-7B-Instruct"
-        case .otherCompatible:
-            if newMode == .directMultimodal {
-                settings.asrModel = "gpt-audio-1.5"
-            } else if settings.asrModel.contains("audio-preview") || settings.asrModel.hasPrefix("gpt-audio") {
-                settings.asrModel = "gpt-4o-mini-transcribe"
-            }
-        }
-    }
-
-    private func modeLatencyHint(for mode: PipelineMode) -> String {
-        switch mode {
-        case .realtimeStreaming: "边说边算 · 松手秒出"
-        case .twoStage: "转写 + 大模型强改口"
-        case .directMultimodal: "音频单次直传成稿"
-        }
-    }
-
-    private func suggestedASRModels(for provider: CloudProviderKind, baseURL: String, mode: PipelineMode) -> [String] {
-        switch provider {
-        case .gemini:
-            switch mode {
-            case .realtimeStreaming: return ["gemini-transcribe-live-1"]
-            case .directMultimodal: return ["gemini-3.5-flash-lite", "gemini-helium", "gemini-transcribe-1"]
-            case .twoStage: return ["gemini-transcribe-1", "gemini-3.5-flash-lite"]
-            }
-        case .dashscope:
-            switch mode {
-            case .realtimeStreaming: return ["qwen-audio-4-asr-streaming", "qwen3-asr-flash-realtime"]
-            case .directMultimodal: return ["qwen3-omni-flash", "qwen-audio-4-asr", "qwen3-asr-flash"]
-            case .twoStage: return ["qwen-audio-4-asr", "qwen3-asr-flash"]
-            }
-        case .openAICompatible:
-            if mode == .directMultimodal {
-                return ["gpt-audio-1.5"]
-            }
-            let lower = baseURL.lowercased()
-            if lower.contains("siliconflow") {
-                return ["FunAudioLLM/SenseVoiceSmall", "TeleAI/TeleSpeechASR"]
-            }
-            if lower.contains("groq.com") {
-                return ["whisper-large-v3-turbo", "whisper-large-v3"]
-            }
-            if lower.contains("mistral.ai") {
-                return ["voxtral-mini-latest"]
-            }
-            if lower.contains("openai.com") {
-                return ["gpt-4o-mini-transcribe", "gpt-4o-transcribe"]
-            }
-            return ["whisper-large-v3-turbo", "FunAudioLLM/SenseVoiceSmall", "voxtral-mini-latest", "gpt-4o-mini-transcribe"]
-        }
-    }
-
-    private func suggestedCleanupModels(for provider: CloudProviderKind, baseURL: String) -> [String] {
-        switch provider {
-        case .gemini:
-            return ["gemini-3.5-flash-lite", "gemini-helium"]
-        case .dashscope:
-            return ["qwen-flash", "qwen-plus", "qwen3.8-flash"]
-        case .openAICompatible:
-            let lower = baseURL.lowercased()
-            if lower.contains("siliconflow") {
-                return ["Qwen/Qwen2.5-7B-Instruct", "Qwen/Qwen2.5-32B-Instruct"]
-            }
-            if lower.contains("groq.com") {
-                return ["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"]
-            }
-            if lower.contains("mistral.ai") {
-                return ["ministral-8b-latest", "mistral-small-latest"]
-            }
-            if lower.contains("openai.com") {
-                return ["gpt-4o-mini"]
-            }
-            return ["Qwen/Qwen2.5-7B-Instruct", "openai/gpt-oss-20b", "gpt-4o-mini"]
-        }
-    }
-
-    private func maskedKeyPreview(_ key: String) -> String {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count > 10 else { return "••••" }
-        return "\(trimmed.prefix(4))••••\(trimmed.suffix(4))"
-    }
-
-    private func syncLoadedKeys(provider: CloudProviderKind, baseURL: String) {
-        let loaded = store.apiKey(for: provider, baseURL: baseURL)
-        asrAPIKey = loaded
-        isEditingAPIKey = loaded.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let override = store.cleanupOverrideAPIKey()
-        cleanupAPIKey = override.isEmpty
-            ? store.apiKey(for: settings.cleanupProvider, baseURL: settings.effectiveCleanupBaseURL)
-            : override
-    }
-
-    private func reloadFromStore() {
-        settings = store.loadSettings()
-        syncLoadedKeys(provider: settings.asrProvider, baseURL: settings.asrBaseURL)
-        micPermission = AVAudioApplication.shared.recordPermission
-        history = historyStore.loadEntries()
-    }
-
-    private func requestMicPermission() {
-        AVAudioApplication.requestRecordPermission { _ in
-            Task { @MainActor in
-                micPermission = AVAudioApplication.shared.recordPermission
-            }
-        }
-    }
-
-    private func runConnectivityTest() {
-        isTestingConnection = true
-        connectionResultMessage = ""
-        connectionResultIsError = false
-        let currentSettings = settings
-        let keys = store.resolvedAPIKeys(for: currentSettings)
-
-        Task {
-            let start = ContinuousClock.now
-            do {
-                let message = try await client.testConnectivity(settings: currentSettings, keys: keys)
-                let elapsed = start.duration(to: .now)
-                let sec = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-                await MainActor.run {
-                    isTestingConnection = false
-                    connectionResultIsError = false
-                    isEditingAPIKey = false
-                    connectionResultMessage = String(format: "%@ (%.2fs)", message, sec)
-                }
-            } catch {
-                await MainActor.run {
-                    isTestingConnection = false
-                    connectionResultIsError = true
-                    connectionResultMessage = error.localizedDescription
-                }
-            }
-        }
     }
 }

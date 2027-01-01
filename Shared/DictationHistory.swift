@@ -17,6 +17,10 @@ public struct DictationHistoryEntry: Codable, Identifiable, Equatable, Sendable 
     public let totalTokens: Int?
     public let estimatedCostCNY: Double?
     public let estimatedCostUSD: Double?
+    public let micStartupMs: Int?
+    public let firstPartialMs: Int?
+    public let postStopMs: Int?
+    public let residentMemoryMB: Double?
 
     public init(
         id: UUID = UUID(),
@@ -30,7 +34,8 @@ public struct DictationHistoryEntry: Codable, Identifiable, Equatable, Sendable 
         finalText: String,
         errorMessage: String? = nil,
         usage: TokenUsage? = nil,
-        cost: CostEstimate? = nil
+        cost: CostEstimate? = nil,
+        telemetry: DictationTelemetry? = nil
     ) {
         self.id = id
         self.timestamp = timestamp
@@ -48,6 +53,10 @@ public struct DictationHistoryEntry: Codable, Identifiable, Equatable, Sendable 
         self.totalTokens = usage?.totalTokens
         self.estimatedCostCNY = cost?.cny
         self.estimatedCostUSD = cost?.usd
+        self.micStartupMs = telemetry?.micStartupMs
+        self.firstPartialMs = telemetry?.firstPartialMs
+        self.postStopMs = telemetry?.postStopMs
+        self.residentMemoryMB = telemetry?.residentMemoryMB
     }
 
     public var resolvedCost: CostEstimate {
@@ -163,7 +172,6 @@ public final class DictationHistoryStore: @unchecked Sendable {
            let decoded = try? JSONDecoder().decode(CumulativeUsageTotals.self, from: data) {
             return decoded
         }
-        // Seed cumulative totals once from existing rolling entries (handles upgrades cleanly)
         let entries = loadEntriesLocked()
         guard !entries.isEmpty else { return .zero }
         var seeded = CumulativeUsageTotals.zero

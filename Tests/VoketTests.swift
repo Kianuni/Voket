@@ -393,8 +393,8 @@ final class VoketTests: XCTestCase {
             historyStore: DictationHistoryStore(defaults: defaults)
         )
 
-        var sawDashScopeWAV = false
-        var sawDashScopeEditLLM = false
+        let sawDashScopeWAV = OSAllocatedUnfairLock(initialState: false)
+        let sawDashScopeEditLLM = OSAllocatedUnfairLock(initialState: false)
 
         MockCloudURLProtocol.handler = { request in
             let url = request.url?.absoluteString ?? ""
@@ -415,7 +415,7 @@ final class VoketTests: XCTestCase {
             let bodyStr = String(decoding: bodyData, as: UTF8.self)
             if url.contains("/multimodal-generation/generation") {
                 if bodyStr.contains("data:audio/wav;base64,") && bodyStr.contains("qwen-audio-4-asr") {
-                    sawDashScopeWAV = true
+                    sawDashScopeWAV.withLock { $0 = true }
                 }
                 let data = #"{"output":{"choices":[{"message":{"content":[{"text":"改成13"}]}}]},"usage":{"input_tokens":80,"output_tokens":4,"total_tokens":84}}"#.data(using: .utf8)!
                 return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
@@ -424,7 +424,7 @@ final class VoketTests: XCTestCase {
                 if bodyStr.contains("\"qwen-flash\"")
                     && bodyStr.contains("\"enable_thinking\":false")
                     && bodyStr.contains("<selected_text>\\n12\\n</selected_text>") {
-                    sawDashScopeEditLLM = true
+                    sawDashScopeEditLLM.withLock { $0 = true }
                 }
                 let data = #"{"choices":[{"message":{"content":"13"}}],"usage":{"prompt_tokens":120,"completion_tokens":2,"total_tokens":122}}"#.data(using: .utf8)!
                 return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
@@ -451,8 +451,8 @@ final class VoketTests: XCTestCase {
             keys: ResolvedAPIKeys(asrKey: "sk-dash-mock", cleanupKey: "sk-dash-mock"),
             selectedTextForEdit: "12"
         )
-        XCTAssertTrue(sawDashScopeWAV)
-        XCTAssertTrue(sawDashScopeEditLLM)
+        XCTAssertTrue(sawDashScopeWAV.withLock { $0 })
+        XCTAssertTrue(sawDashScopeEditLLM.withLock { $0 })
         XCTAssertEqual(outcome.rawTranscript, "改成13")
         XCTAssertEqual(outcome.finalText, "13")
         XCTAssertEqual(outcome.usage?.totalTokens, 206)
@@ -506,7 +506,7 @@ final class VoketTests: XCTestCase {
         let session = URLSession(configuration: config)
         let client = CloudDictationClient(session: session)
 
-        var sawOmniStream = false
+        let sawOmniStream = OSAllocatedUnfairLock(initialState: false)
         MockCloudURLProtocol.handler = { request in
             let bodyData: Data = {
                 if let direct = request.httpBody { return direct }
@@ -524,7 +524,7 @@ final class VoketTests: XCTestCase {
             }()
             let bodyStr = String(decoding: bodyData, as: UTF8.self)
             if bodyStr.contains("\"stream\":true") && bodyStr.contains("\"qwen3-omni-flash\"") {
-                sawOmniStream = true
+                sawOmniStream.withLock { $0 = true }
             }
             let sse = """
             data: {"choices":[{"delta":{"reasoning_content":"忽略思考"},"index":0}]}
@@ -554,7 +554,7 @@ final class VoketTests: XCTestCase {
             languageHint: "zh",
             timeoutSeconds: 20
         )
-        XCTAssertTrue(sawOmniStream)
+        XCTAssertTrue(sawOmniStream.withLock { $0 })
         XCTAssertEqual(res.text, "后天下午两点见。")
         XCTAssertEqual(res.usage?.totalTokens, 103)
     }
@@ -1007,6 +1007,359 @@ final class VoketTests: XCTestCase {
         XCTAssertEqual(encoded.fileExtension, "m4a")
         XCTAssertLessThan(ms, 100.0, "Hardware M4A encode took \(ms) ms, exceeding 100 ms latency budget")
     }
+
+    // MARK: - ProviderCatalog, P50/P90 Telemetry, Concurrent Race Safety & Coordinator End-to-End
+
+    func testProviderCatalogExhaustiveRoutingAndKeyboardModeSwitch() {
+        var s = VoketSettings.defaultSettings()
+
+        ProviderCatalog.applyVendorTab(.dashscope, to: &s)
+        XCTAssertEqual(ProviderCatalog.activeVendorTab(for: s), .dashscope)
+        XCTAssertEqual(s.pipelineMode, .realtimeStreaming)
+        XCTAssertEqual(s.asrModel, "qwen-audio-4-asr-streaming")
+
+        ProviderCatalog.applyPipelineMode(.directMultimodal, within: .dashscope, to: &s)
+        XCTAssertEqual(s.asrModel, "qwen3-omni-flash")
+
+        ProviderCatalog.applyKeyboardModeSwitch(.twoStage, to: &s)
+        XCTAssertEqual(s.pipelineMode, .twoStage)
+
+        ProviderCatalog.applyVendorTab(.siliconFlow, to: &s)
+        XCTAssertEqual(ProviderCatalog.activeVendorTab(for: s), .siliconFlow)
+        XCTAssertEqual(ProviderCatalog.availableModes(for: .siliconFlow, compatibleHost: .custom), [.twoStage])
+        // Switching SiliconFlow to realtimeStreaming from keyboard pill safely routes to Gemini Live
+        ProviderCatalog.applyKeyboardModeSwitch(.realtimeStreaming, to: &s)
+        XCTAssertEqual(s.asrProvider, .gemini)
+        XCTAssertEqual(s.asrModel, "gemini-transcribe-live-1")
+
+        ProviderCatalog.applyCompatibleHost(.mistral, to: &s)
+        XCTAssertEqual(ProviderCatalog.compatibleHost(for: s.asrBaseURL), .mistral)
+        XCTAssertEqual(s.asrModel, "voxtral-mini-latest")
+        XCTAssertEqual(s.cleanupModel, "ministral-8b-latest")
+
+        ProviderCatalog.applyCompatibleHost(.openAI, to: &s)
+        XCTAssertEqual(ProviderCatalog.availableModes(for: .otherCompatible, compatibleHost: .openAI), [.twoStage, .directMultimodal])
+        ProviderCatalog.applyPipelineMode(.directMultimodal, within: .otherCompatible, to: &s)
+        XCTAssertEqual(s.asrModel, "gpt-audio-1.5")
+    }
+
+    func testLatencyBenchmarkPercentilesAndPhysicalFootprintSampler() throws {
+        let currentMB = try XCTUnwrap(ProcessMemorySampler.currentPhysicalFootprintMB())
+        XCTAssertGreaterThan(currentMB, 1.0)
+        XCTAssertLessThan(currentMB, 2048.0)
+
+        // 10 successful samples: postStopMs = [110, 130, 150, 170, 190, 210, 230, 250, 280, 420]
+        // Nearest-rank P50 (idx 4) = 190 ms, P90 (idx 8) = 280 ms
+        let samples = [250, 110, 420, 190, 130, 280, 150, 210, 170, 230]
+        var entries: [DictationHistoryEntry] = samples.enumerated().map { idx, ms in
+            DictationHistoryEntry(
+                providerSummary: "百炼 实时流式",
+                audioSeconds: 3.0,
+                asrMs: ms,
+                cleanupMs: 0,
+                totalMs: ms + 20,
+                rawTranscript: "ok",
+                finalText: "ok",
+                telemetry: DictationTelemetry(
+                    micStartupMs: 160 + idx * 10,
+                    firstPartialMs: 380,
+                    postStopMs: ms,
+                    residentMemoryMB: 16.0 + Double(idx)
+                )
+            )
+        }
+        // Failed entry with huge latency/memory MUST be excluded from P50/P90 & peak memory
+        entries.append(
+            DictationHistoryEntry(
+                providerSummary: "百炼 实时流式",
+                audioSeconds: 2.0,
+                asrMs: 9000,
+                cleanupMs: 0,
+                totalMs: 9000,
+                rawTranscript: "",
+                finalText: "",
+                errorMessage: "timeout",
+                telemetry: DictationTelemetry(micStartupMs: 900, postStopMs: 9000, residentMemoryMB: 99.0)
+            )
+        )
+
+        let summary = try XCTUnwrap(LatencyBenchmarkSummary.summarize(entries: entries))
+        XCTAssertEqual(summary.sampleCount, 10)
+        XCTAssertEqual(summary.p50PostStopMs, 190)
+        XCTAssertEqual(summary.p90PostStopMs, 280)
+        XCTAssertEqual(summary.p50MicStartupMs, 200)
+        XCTAssertEqual(try XCTUnwrap(summary.peakMemoryMB), 25.0, accuracy: 0.001)
+    }
+
+    func testStreamingSessionConcurrentRaceSafety() async {
+        // Hammer both Gemini and DashScope sessions concurrently across 32 tasks (appendPCM + incoming frames + finish/cancel)
+        for round in 0..<8 {
+            let gemini = GeminiLiveTranscribeSession()
+            let dash = DashScopeLiveTranscribeSession()
+            let chunk = Data(repeating: 0x12, count: 1024)
+            let geminiFrame = Data(#"{"serverContent":{"interimInputTranscription":{"text":"并发测试"}}}"#.utf8)
+            let dashFrame = Data(#"{"header":{"event":"result-generated"},"payload":{"output":{"sentence":{"sentence_id":1,"text":"并发测试","sentence_end":false}}}}"#.utf8)
+
+            await withTaskGroup(of: Void.self) { group in
+                for i in 0..<16 {
+                    group.addTask {
+                        gemini.appendPCM(chunk)
+                        gemini.handleIncomingData(geminiFrame)
+                        _ = gemini.isUsableForPrewarm
+                        if i == round % 16 {
+                            gemini.cancel()
+                        }
+                    }
+                    group.addTask {
+                        dash.appendPCM(chunk)
+                        dash.handleIncomingData(dashFrame)
+                        _ = dash.isUsableForPrewarm
+                        if i == (round + 3) % 16 {
+                            dash.cancel()
+                        }
+                    }
+                }
+                group.addTask {
+                    _ = try? await gemini.finishAudioAndAwaitFinal(timeoutSeconds: 0.03)
+                }
+                group.addTask {
+                    _ = try? await dash.finishAudioAndAwaitFinal(timeoutSeconds: 0.03)
+                }
+            }
+            XCTAssertFalse(gemini.isUsableForPrewarm)
+            XCTAssertFalse(dash.isUsableForPrewarm)
+        }
+    }
+
+    @MainActor
+    func testKeyboardDictationCoordinatorEndToEndPrewarmFallbackGuardAndRetry() async throws {
+        let suiteName = "dev.voket.Voket.tests.coord.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let vaultDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("coord-vault-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: vaultDir) }
+
+        let keychainService = "dev.voket.Voket.tests.keychain.\(UUID().uuidString)"
+        let keychain = SharedKeychain(service: keychainService, accessGroup: nil)
+        defer {
+            _ = keychain.delete(account: CloudProviderKind.dashscope.keychainAccount)
+            _ = keychain.delete(account: "api_key_siliconflow")
+        }
+
+        let configStore = VoketConfigStore(defaults: defaults, keychain: keychain)
+        var settings = VoketSettings.defaultSettings()
+        settings.applyPreset(.dashscopeLiveStream)
+        configStore.saveSettings(settings)
+        configStore.setAPIKey("sk-dash-coord-test", for: .dashscope, baseURL: settings.asrBaseURL)
+
+        let historyStore = DictationHistoryStore(defaults: defaults)
+        let failedVault = FailedDictationVault(directoryURL: vaultDir, maxAgeSeconds: 900)
+
+        let urlConfig = URLSessionConfiguration.ephemeral
+        urlConfig.protocolClasses = [MockCloudURLProtocol.self]
+        let mockHTTP = URLSession(configuration: urlConfig)
+        let pipeline = CloudDictationPipeline(client: CloudDictationClient(session: mockHTTP), historyStore: historyStore)
+
+        var createdMockSessions: [MockRealtimeSession] = []
+        let coordinator = KeyboardDictationCoordinator(
+            configStore: configStore,
+            historyStore: historyStore,
+            failedVault: failedVault,
+            pipeline: pipeline,
+            realtimeSessionFactory: { _, _, _ in
+                let mock = MockRealtimeSession()
+                createdMockSessions.append(mock)
+                return mock
+            }
+        )
+
+        let allowWindow = true
+        var isSecureField = false
+        let currentKeyboardType = 0
+        coordinator.insertionContextProvider = {
+            (hasWindow: allowWindow, isSecureTextEntry: isSecureField, currentKeyboardTypeRawValue: currentKeyboardType)
+        }
+
+        var effects: [CoordinatorCompletionEffect] = []
+        var effectWaiter: CheckedContinuation<CoordinatorCompletionEffect, Never>?
+        coordinator.onCompletion = { effect in
+            effects.append(effect)
+            effectWaiter?.resume(returning: effect)
+            effectWaiter = nil
+        }
+
+        func nextCompletion() async -> CoordinatorCompletionEffect {
+            if let last = effects.last {
+                effects.removeAll()
+                return last
+            }
+            return await withCheckedContinuation { cont in
+                effectWaiter = cont
+            }
+        }
+
+        var audiblePCM = Data(count: 16_000 * 2) // 1.0s @ 16 kHz
+        audiblePCM.withUnsafeMutableBytes { raw in
+            let samples = raw.bindMemory(to: Int16.self)
+            for i in 0..<samples.count {
+                samples[i] = Int16(2800).littleEndian
+            }
+        }
+
+        XCTAssertFalse(coordinator.markCaptureReady())
+        XCTAssertEqual(coordinator.phase, .idle)
+
+        // 1. Prewarm standby socket -> reuse on DashScope Speak-to-Edit + record segmented telemetry
+        MockCloudURLProtocol.handler = { request in
+            let data = #"{"choices":[{"message":{"content":"后天下午三点"}}],"usage":{"prompt_tokens":110,"completion_tokens":6,"total_tokens":116}}"#.data(using: .utf8)!
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
+        }
+
+        coordinator.prewarmStandbyIfAllowed(hasFullAccess: true, hasMicPermission: true)
+        XCTAssertEqual(createdMockSessions.count, 1)
+        let warmSocket = try XCTUnwrap(createdMockSessions.first)
+        warmSocket.resultToReturn = LiveTranscribeResult(finalText: "改到后天下午三点", usage: nil, postStopMs: 85)
+
+        try coordinator.prepareToStartRecording(selectedText: "明天十点", targetKeyboardTypeRawValue: 0)
+        // Must have reused the pre-warmed standby socket (count stays 1!)
+        XCTAssertEqual(createdMockSessions.count, 1)
+        coordinator.noteCaptureStarted()
+        coordinator.appendCapturedAudio(audiblePCM, rms: 0.12)
+        warmSocket.emitPartial("改到后天")
+        try? await Task.sleep(for: .milliseconds(10))
+        coordinator.noteStopInitiated()
+        coordinator.handleCaptureEnded(.stoppedByUser)
+
+        let effect1 = await nextCompletion()
+        if case .insertedText(let text, _, _) = effect1 {
+            XCTAssertEqual(text, "后天下午三点")
+        } else {
+            XCTFail("Expected .insertedText, got \(effect1)")
+        }
+        XCTAssertEqual(coordinator.lastUndoAction, .deleteInserted(count: 6))
+
+        let savedEntries1 = historyStore.loadEntries()
+        XCTAssertEqual(savedEntries1.count, 1)
+        XCTAssertEqual(savedEntries1.first?.finalText, "后天下午三点")
+        XCTAssertNotNil(savedEntries1.first?.micStartupMs)
+        XCTAssertNotNil(savedEntries1.first?.firstPartialMs)
+        XCTAssertNotNil(savedEntries1.first?.postStopMs)
+        XCTAssertNotNil(savedEntries1.first?.residentMemoryMB)
+
+        // 2. Anti-misinsertion guard blocks insertion when host field becomes a password box mid-flight
+        effects.removeAll()
+        try coordinator.prepareToStartRecording(selectedText: nil, targetKeyboardTypeRawValue: 0)
+        let session2 = try XCTUnwrap(createdMockSessions.last)
+        session2.resultToReturn = LiveTranscribeResult(finalText: "敏感文本不该进密码框", usage: nil, postStopMs: 40)
+        coordinator.noteCaptureStarted()
+        coordinator.appendCapturedAudio(audiblePCM, rms: 0.10)
+        isSecureField = true
+        coordinator.noteStopInitiated()
+        coordinator.handleCaptureEnded(.stoppedByUser)
+
+        let effect2 = await nextCompletion()
+        XCTAssertEqual(effect2, .blockedByTargetSwitch(showNoticeIfVisible: true))
+        isSecureField = false
+
+        // 3. Live WebSocket transport failure -> offline HTTP failure stashes into FailedDictationVault -> 1-tap retry succeeds
+        effects.removeAll()
+        MockCloudURLProtocol.handler = { _ in
+            throw URLError(.notConnectedToInternet)
+        }
+        try coordinator.prepareToStartRecording(selectedText: nil, targetKeyboardTypeRawValue: 0)
+        let failingSocket = try XCTUnwrap(createdMockSessions.last)
+        failingSocket.errorToThrow = CloudDictationError.networkFailure("socket reset")
+        coordinator.noteCaptureStarted()
+        coordinator.appendCapturedAudio(audiblePCM, rms: 0.15)
+        coordinator.noteStopInitiated()
+        coordinator.handleCaptureEnded(.stoppedByUser)
+
+        let effect3 = await nextCompletion()
+        if case .statusNotice(let msg, let isErr, _) = effect3 {
+            XCTAssertTrue(isErr)
+            XCTAssertTrue(msg.contains("已保留"))
+        } else {
+            XCTFail("Expected stashed retry notice, got \(effect3)")
+        }
+        XCTAssertNotNil(failedVault.peekValidMeta())
+
+        // Network recovers -> 1-tap retry delivers saved audio and clears vault
+        effects.removeAll()
+        MockCloudURLProtocol.handler = { request in
+            let data = #"{"output":{"choices":[{"message":{"content":[{"text":"断网恢复后成功上屏。"}]}}]}}"#.data(using: .utf8)!
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
+        }
+        XCTAssertTrue(coordinator.retrySavedRecording(fallbackSelectedText: nil, targetKeyboardTypeRawValue: 0))
+        let effect4 = await nextCompletion()
+        if case .insertedText(let text, _, _) = effect4 {
+            XCTAssertEqual(text, "断网恢复后成功上屏。")
+        } else {
+            XCTFail("Expected retry .insertedText, got \(effect4)")
+        }
+        XCTAssertNil(failedVault.peekValidMeta())
+    }
+}
+
+private final class MockRealtimeSession: RealtimeTranscribeSessionProtocol, Sendable {
+    private struct State: Sendable {
+        var onDisplayTextChanged: (@Sendable (String, Bool) -> Void)?
+        var onError: (@Sendable (Error) -> Void)?
+        var isClosed = false
+        var appendedBytes = 0
+        var resultToReturn = LiveTranscribeResult(finalText: "mock", usage: nil, postStopMs: 20)
+        var errorToThrow: Error?
+    }
+
+    let createdAt = ContinuousClock.now
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    var onDisplayTextChanged: (@Sendable (String, Bool) -> Void)? {
+        get { state.withLock { $0.onDisplayTextChanged } }
+        set { state.withLock { $0.onDisplayTextChanged = newValue } }
+    }
+
+    var onError: (@Sendable (Error) -> Void)? {
+        get { state.withLock { $0.onError } }
+        set { state.withLock { $0.onError = newValue } }
+    }
+
+    var isUsableForPrewarm: Bool {
+        state.withLock { !$0.isClosed }
+    }
+
+    var resultToReturn: LiveTranscribeResult {
+        get { state.withLock { $0.resultToReturn } }
+        set { state.withLock { $0.resultToReturn = newValue } }
+    }
+
+    var errorToThrow: Error? {
+        get { state.withLock { $0.errorToThrow } }
+        set { state.withLock { $0.errorToThrow = newValue } }
+    }
+
+    func emitPartial(_ text: String) {
+        let cb = state.withLock { $0.onDisplayTextChanged }
+        cb?(text, false)
+    }
+
+    func appendPCM(_ data: Data) {
+        state.withLock { $0.appendedBytes += data.count }
+    }
+
+    func finishAudioAndAwaitFinal(timeoutSeconds: Double) async throws -> LiveTranscribeResult {
+        let (err, res) = state.withLock { s -> (Error?, LiveTranscribeResult) in
+            s.isClosed = true
+            return (s.errorToThrow, s.resultToReturn)
+        }
+        if let err { throw err }
+        return res
+    }
+
+    func cancel() {
+        state.withLock { $0.isClosed = true }
+    }
 }
 
 private final class ThreadSafeTranscriptRecorder: Sendable {
@@ -1029,7 +1382,13 @@ private final class ThreadSafeTranscriptRecorder: Sendable {
 }
 
 private final class MockCloudURLProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+    typealias Handler = @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)
+    private static let handlerLock = OSAllocatedUnfairLock<Handler?>(initialState: nil)
+
+    static var handler: Handler? {
+        get { handlerLock.withLock { $0 } }
+        set { handlerLock.withLock { $0 = newValue } }
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

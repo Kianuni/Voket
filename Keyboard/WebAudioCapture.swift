@@ -283,16 +283,36 @@ final class WebAudioCapture: NSObject {
     let sharedSink = null;
     let workletLoaded = false;
 
-    async function ensureWarmAudioContext() {
-      if (sharedContext && sharedContext.state !== 'closed') {
-        if (sharedContext.state === 'suspended') {
-          await sharedContext.resume();
+    function resumeWithTimeout(ctx, ms) {
+      return Promise.race([
+        ctx.resume().then(() => true).catch(() => false),
+        new Promise(resolve => setTimeout(() => resolve(false), ms)),
+      ]);
+    }
+
+    async function ensureWarmAudioContext(preferredRate = 0) {
+      if (sharedContext && sharedContext.state !== 'closed' && sharedContext.state !== 'interrupted') {
+        const rateMatches = !preferredRate || Math.abs(sharedContext.sampleRate - preferredRate) <= 100;
+        if (rateMatches) {
+          if (sharedContext.state === 'suspended') {
+            const ok = await resumeWithTimeout(sharedContext, 400);
+            if (ok && sharedContext.state === 'running') {
+              return sharedContext;
+            }
+          } else if (sharedContext.state === 'running') {
+            return sharedContext;
+          }
         }
-        return sharedContext;
       }
-      workletLoaded = false;
-      sharedContext = new AudioContext({ latencyHint: 'interactive' });
-      await sharedContext.resume();
+      resetSharedAudioContext();
+      try {
+        sharedContext = preferredRate > 0
+          ? new AudioContext({ latencyHint: 'interactive', sampleRate: preferredRate })
+          : new AudioContext({ latencyHint: 'interactive' });
+      } catch (_) {
+        sharedContext = new AudioContext({ latencyHint: 'interactive' });
+      }
+      await resumeWithTimeout(sharedContext, 500);
       sharedSink = sharedContext.createGain();
       sharedSink.gain.value = 0;
       sharedSink.connect(sharedContext.destination);
@@ -395,6 +415,11 @@ final class WebAudioCapture: NSObject {
         context = warmCtx;
         if (stopping) { stream.getTracks().forEach(track => track.stop()); return; }
         const track = stream.getAudioTracks()[0];
+        const trackRate = (track && track.getSettings) ? (track.getSettings().sampleRate || 0) : 0;
+        if (trackRate > 0 && Math.abs(context.sampleRate - trackRate) > 100) {
+          context = await ensureWarmAudioContext(trackRate);
+          if (stopping) { stream.getTracks().forEach(t => t.stop()); return; }
+        }
         track.onended = () => interrupted('track-ended');
 
         source = context.createMediaStreamSource(stream);

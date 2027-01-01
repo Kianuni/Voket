@@ -51,7 +51,9 @@ public struct CloudDictationPipeline: Sendable {
         pcmData: Data,
         settings: VoketSettings,
         keys: ResolvedAPIKeys,
-        selectedTextForEdit: String? = nil
+        selectedTextForEdit: String? = nil,
+        micStartupMs: Int? = nil,
+        stopInitiatedAt: ContinuousClock.Instant? = nil
     ) async throws -> DictationOutcome {
         let totalStart = ContinuousClock.now
         let audioSeconds = WAVEncoder.durationSeconds(pcmByteCount: pcmData.count)
@@ -258,6 +260,7 @@ public struct CloudDictationPipeline: Sendable {
             }
 
             let totalMs = Self.elapsedMs(since: totalStart)
+            let postStopMs = stopInitiatedAt.map { Self.elapsedMs(since: $0) } ?? totalMs
             let cost = ModelPricingEstimator.estimate(
                 asrProvider: settings.asrProvider,
                 asrBaseURL: settings.asrBaseURL,
@@ -291,7 +294,12 @@ public struct CloudDictationPipeline: Sendable {
                     rawTranscript: rawText,
                     finalText: finalText,
                     usage: usage,
-                    cost: cost
+                    cost: cost,
+                    telemetry: DictationTelemetry(
+                        micStartupMs: micStartupMs,
+                        firstPartialMs: nil,
+                        postStopMs: postStopMs
+                    )
                 )
             )
             return outcome

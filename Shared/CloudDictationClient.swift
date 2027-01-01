@@ -88,6 +88,7 @@ public struct CloudTextResponse: Equatable, Sendable {
 
 /// Ephemeral, no-cache, no-cookie, no-redirect URLSession factory to keep API keys and audio strictly isolated.
 public enum VoketURLSessionFactory {
+    /// Stateless ObjC `NSObject` delegate rejecting 3xx HTTP redirects so `Authorization` / `x-goog-api-key` never leak across hosts.
     private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         func urlSession(
             _ session: URLSession,
@@ -113,15 +114,14 @@ public enum VoketURLSessionFactory {
     }()
 }
 
-/// Pure URLSession HTTP client supporting Alibaba DashScope, Google Gemini Interactions API, and OpenAI-compatible/Groq endpoints.
+/// Pure URLSession HTTP facade dispatching requests to provider-specific modules (`GeminiDictationProvider`,
+/// `DashScopeDictationProvider`, and `OpenAICompatibleProvider`).
 public struct CloudDictationClient: Sendable {
     private let session: URLSession
 
     public init(session: URLSession = VoketURLSessionFactory.sharedEphemeral) {
         self.session = session
     }
-
-    // MARK: - Public High-Level Calls
 
     /// Warms up TCP + TLS + HTTP/2 connection pool while the user is speaking so post-stop upload pays 0 ms handshake cost.
     public func prewarmConnection(baseURL: String) {
@@ -234,7 +234,7 @@ public struct CloudDictationClient: Sendable {
         return CloudTextResponse(text: text, usage: Self.parseTokenUsage(from: responseData))
     }
 
-    /// Dedicated ASR call (Stage 1 of two-stage pipeline, supporting SenseVoiceSmall / Whisper V3 Turbo / Voxtral / Qwen-Audio-4 / Gemini Transcribe 1).
+    /// Dedicated ASR call (Stage 1 of two-stage pipeline).
     public func transcribeAudio(
         audio: EncodedAudioPayload,
         wavFallback: Data? = nil,
@@ -393,7 +393,7 @@ public struct CloudDictationClient: Sendable {
                     timeoutSeconds: min(settings.timeoutSeconds, 12)
                 )
             case .dashscope:
-                let model = settings.asrModel.isEmpty ? "qwen3-asr-flash-realtime" : settings.asrModel
+                let model = settings.asrModel.isEmpty ? "qwen-audio-4-asr-streaming" : settings.asrModel
                 return try await DashScopeLiveTranscribeSession.testHandshake(
                     baseURL: settings.asrBaseURL,
                     model: model,
@@ -451,13 +451,8 @@ public struct CloudDictationClient: Sendable {
         return "连接成功 (\(targetModel))：\(reply.text.prefix(24))\(tokSuffix)"
     }
 
-    // MARK: - Request Builders (Internal Static for Unit Testing)
+    // MARK: - Cross-Provider Routing & Shared Parsers
 
-    static func isGeminiDedicatedTranscribeModel(_ model: String) -> Bool {
-        model.lowercased().contains("transcribe")
-    }
-
-    /// Maps retired/restricted legacy aliases across providers to active production replacements.
     static func migratedModel(for provider: CloudProviderKind, baseURL: String, model: String) -> String {
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = trimmed.lowercased()
@@ -482,36 +477,6 @@ public struct CloudDictationClient: Sendable {
         }
     }
 
-    /// Maps retired DashScope legacy aliases (`qwen-turbo`, `qwen-omni-turbo`) to active fast replacements.
-    static func migratedDashScopeModel(_ model: String) -> String {
-        let lower = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        switch lower {
-        case "qwen-turbo", "qwen-turbo-latest":
-            return "qwen-flash"
-        case "qwen-omni-turbo", "qwen-omni-turbo-latest":
-            return "qwen3-omni-flash"
-        default:
-            return model.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-    }
-
-    /// DashScope Qwen-Omni family (`qwen3-omni-flash`, `qwen3.5-omni-flash`, etc.) requires `stream: true` on OpenAI-compatible chat completions.
-    static func requiresStreamingChatAudio(_ model: String) -> Bool {
-        model.lowercased().contains("omni")
-    }
-
-    static func isDashScopeThinkingCapableModel(_ model: String) -> Bool {
-        let lower = model.lowercased()
-        return lower.contains("qwen-flash")
-            || lower.contains("qwen-plus")
-            || lower.contains("qwen3")
-            || lower.contains("qwen4")
-    }
-
-    static func isDashScopeDedicatedASRModel(_ model: String) -> Bool {
-        model.lowercased().contains("-asr")
-    }
-
     static func isDedicatedASRModel(_ model: String, provider: CloudProviderKind) -> Bool {
         switch provider {
         case .gemini: return isGeminiDedicatedTranscribeModel(model)
@@ -534,424 +499,6 @@ public struct CloudDictationClient: Sendable {
         return effective.hasSuffix("/") ? String(effective.dropLast()) : effective
     }
 
-    /// Supports standard DashScope domains (`dashscope.aliyuncs.com` / `dashscope-intl.aliyuncs.com`),
-    /// regional workspace MaaS domains (`{WorkspaceId}.cn-beijing.maas.aliyuncs.com`), or bare workspace IDs.
-    static func normalizedDashScopeBaseURL(_ raw: String) -> String {
-        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            return CloudProviderKind.dashscope.defaultBaseURL
-        }
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
-        }
-        let lower = trimmed.lowercased()
-        if !lower.contains("://") {
-            if !lower.contains(".") && lower.range(of: #"^[a-z0-9][a-z0-9-]{1,62}$"#, options: .regularExpression) != nil {
-                return "https://\(lower).cn-beijing.maas.aliyuncs.com"
-            }
-            return "https://\(trimmed)"
-        }
-        return trimmed
-    }
-
-    static func dashScopeCompatibleBaseURL(_ raw: String) -> String {
-        let base = normalizedDashScopeBaseURL(raw)
-        if base.hasSuffix("/compatible-mode/v1") {
-            return base
-        }
-        return "\(base)/compatible-mode/v1"
-    }
-
-    static func geminiInteractionsURL(baseURL: String, apiVersion: String) throws -> URL {
-        let base = normalizedBaseURL(baseURL, fallback: CloudProviderKind.gemini.defaultBaseURL)
-        let urlString: String
-        if base.hasSuffix("/interactions") {
-            urlString = base
-        } else if base.hasSuffix("/v1") || base.hasSuffix("/v1beta") {
-            urlString = "\(base)/interactions"
-        } else {
-            urlString = "\(base)/\(apiVersion)/interactions"
-        }
-        guard let url = URL(string: urlString) else {
-            throw CloudDictationError.invalidEndpoint(urlString)
-        }
-        return url
-    }
-
-    /// Chooses the lowest supported thinking level for fast, low-cost speech cleanup.
-    /// `gemini-helium` and `gemini-3.5-flash-lite` support `"minimal"`; `gemini-4-*` and `gemini-3.8-flash` bottom out at `"low"`.
-    static func preferredGeminiThinkingLevel(for model: String) -> String? {
-        let lower = model.lowercased()
-        if isGeminiDedicatedTranscribeModel(lower) {
-            return nil
-        }
-        if lower.contains("gemini-4-") || lower.contains("gemini-3.8-flash") {
-            return "low"
-        }
-        return "minimal"
-    }
-
-    static func makeGeminiDirectAudioRequest(
-        audioData: Data,
-        mimeType: String = "audio/wav",
-        baseURL: String,
-        model: String,
-        apiKey: String,
-        systemPrompt: String,
-        timeoutSeconds: Double
-    ) throws -> URLRequest {
-        let url = try geminiInteractionsURL(baseURL: baseURL, apiVersion: "v1")
-        var request = URLRequest(url: url, timeoutInterval: timeoutSeconds)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
-
-        var payload: [String: Any] = [
-            "model": model,
-            "system_instruction": systemPrompt,
-            "store": false,
-            "input": [
-                [
-                    "type": "text",
-                    "text": "请听这段语音并严格按系统指令直接输出整理后的纯文本。如果只有静音或无意义噪音，输出空字符串。",
-                ],
-                [
-                    "type": "audio",
-                    "data": audioData.base64EncodedString(),
-                    "mime_type": mimeType,
-                ],
-            ],
-        ]
-        if let thinkingLevel = preferredGeminiThinkingLevel(for: model) {
-            payload["generation_config"] = [
-                "thinking_level": thinkingLevel,
-            ]
-        }
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
-        return request
-    }
-
-    static func makeGeminiTranscribeRequest(
-        audioData: Data,
-        mimeType: String = "audio/wav",
-        baseURL: String,
-        model: String,
-        apiKey: String,
-        smartMode: Bool,
-        vocabulary: [String],
-        languageHint: String,
-        sourceText: String? = nil,
-        timeoutSeconds: Double
-    ) throws -> URLRequest {
-        // Dedicated Gemini speech-to-text models (gemini-transcribe-1) require v1beta Interactions API.
-        let url = try geminiInteractionsURL(baseURL: baseURL, apiVersion: "v1beta")
-        var request = URLRequest(url: url, timeoutInterval: timeoutSeconds)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
-
-        let trimmedSource = sourceText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let modeValue: Any
-        if !trimmedSource.isEmpty {
-            modeValue = [
-                "type": "smart",
-                "source_text": trimmedSource,
-            ]
-        } else if smartMode {
-            modeValue = "smart"
-        } else {
-            modeValue = ["type": "verbatim"]
-        }
-
-        var transcriptionConfig: [String: Any] = [
-            "mode": modeValue,
-        ]
-        if !vocabulary.isEmpty {
-            transcriptionConfig["custom_vocabulary"] = Array(vocabulary.prefix(1000))
-        }
-        let bcp47 = mapLanguageToBCP47(languageHint)
-        if !bcp47.isEmpty {
-            transcriptionConfig["language_codes"] = [bcp47]
-        }
-
-        // `gemini-transcribe-1` explicitly lists `audio/m4a` rather than `audio/mp4`
-        let normalizedMime = (mimeType.lowercased() == "audio/mp4") ? "audio/m4a" : mimeType
-
-        let payload: [String: Any] = [
-            "model": model,
-            "store": false,
-            "input": [
-                [
-                    "type": "audio",
-                    "data": audioData.base64EncodedString(),
-                    "mime_type": normalizedMime,
-                ],
-            ],
-            "generation_config": [
-                "transcription_config": transcriptionConfig,
-            ],
-        ]
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
-        return request
-    }
-
-    static func makeGeminiTextCleanupRequest(
-        transcript: String,
-        baseURL: String,
-        model: String,
-        apiKey: String,
-        systemPrompt: String,
-        timeoutSeconds: Double
-    ) throws -> URLRequest {
-        let url = try geminiInteractionsURL(baseURL: baseURL, apiVersion: "v1")
-        var request = URLRequest(url: url, timeoutInterval: timeoutSeconds)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
-
-        var payload: [String: Any] = [
-            "model": model,
-            "system_instruction": systemPrompt,
-            "store": false,
-            "input": transcript,
-        ]
-        if let thinkingLevel = preferredGeminiThinkingLevel(for: model) {
-            payload["generation_config"] = [
-                "thinking_level": thinkingLevel,
-            ]
-        }
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
-        return request
-    }
-
-    static func makeDashScopeASRRequest(
-        audioData: Data,
-        mimeType: String = "audio/wav",
-        baseURL: String,
-        model: String,
-        apiKey: String,
-        vocabulary: [String],
-        languageHint: String,
-        timeoutSeconds: Double
-    ) throws -> URLRequest {
-        var base = normalizedDashScopeBaseURL(baseURL)
-        if base.hasSuffix("/compatible-mode/v1") {
-            base = String(base.dropLast("/compatible-mode/v1".count))
-        }
-        let urlString = base.hasSuffix("/multimodal-generation/generation")
-            ? base
-            : "\(base)/api/v1/services/aigc/multimodal-generation/generation"
-        guard let url = URL(string: urlString) else {
-            throw CloudDictationError.invalidEndpoint(urlString)
-        }
-
-        var request = URLRequest(url: url, timeoutInterval: timeoutSeconds)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("disable", forHTTPHeaderField: "X-DashScope-SSE")
-
-        var messages: [[String: Any]] = []
-        if !vocabulary.isEmpty {
-            messages.append([
-                "role": "system",
-                "content": [
-                    ["text": vocabulary.prefix(200).joined(separator: " ")],
-                ],
-            ])
-        }
-        messages.append([
-            "role": "user",
-            "content": [
-                ["audio": "data:\(mimeType);base64,\(audioData.base64EncodedString())"],
-            ],
-        ])
-
-        var asrOptions: [String: Any] = [
-            "enable_itn": true,
-        ]
-        let lang = languageHint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !lang.isEmpty, lang != "auto" {
-            asrOptions["language"] = lang.components(separatedBy: "-").first ?? lang
-        }
-
-        let payload: [String: Any] = [
-            "model": model,
-            "input": [
-                "messages": messages,
-            ],
-            "parameters": [
-                "result_format": "message",
-                "asr_options": asrOptions,
-            ],
-        ]
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
-        return request
-    }
-
-    static func makeOpenAITranscriptionMultipartRequest(
-        audioData: Data,
-        fileExtension: String = "wav",
-        mimeType: String = "audio/wav",
-        baseURL: String,
-        model: String,
-        apiKey: String,
-        vocabulary: [String],
-        languageHint: String,
-        timeoutSeconds: Double
-    ) throws -> URLRequest {
-        let base = normalizedBaseURL(baseURL, fallback: CloudProviderKind.openAICompatible.defaultBaseURL)
-        let urlString = base.hasSuffix("/audio/transcriptions") ? base : "\(base)/audio/transcriptions"
-        guard let url = URL(string: urlString) else {
-            throw CloudDictationError.invalidEndpoint(urlString)
-        }
-
-        let boundary = "VoketBoundary-\(UUID().uuidString)"
-        var request = URLRequest(url: url, timeoutInterval: timeoutSeconds)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-
-        var body = Data()
-        func appendField(_ name: String, value: String) {
-            body.append("--\(boundary)\r\n".utf8Data)
-            body.append("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".utf8Data)
-            body.append("\(value)\r\n".utf8Data)
-        }
-
-        appendField("model", value: model)
-
-        // SiliconFlow SenseVoiceSmall only expects `file` and `model` (extra unknown fields can 400 on strict gateways)
-        let isSenseVoice = model.lowercased().contains("sensevoice") || model.lowercased().contains("telespeech")
-        if !isSenseVoice {
-            appendField("response_format", value: "json")
-            let lang = languageHint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !lang.isEmpty, lang != "auto" {
-                appendField("language", value: lang.components(separatedBy: "-").first ?? lang)
-            }
-            if !vocabulary.isEmpty {
-                appendField("prompt", value: vocabulary.prefix(100).joined(separator: ", "))
-            }
-        }
-
-        body.append("--\(boundary)\r\n".utf8Data)
-        body.append("Content-Disposition: form-data; name=\"file\"; filename=\"dictation.\(fileExtension)\"\r\n".utf8Data)
-        body.append("Content-Type: \(mimeType)\r\n\r\n".utf8Data)
-        body.append(audioData)
-        body.append("\r\n--\(boundary)--\r\n".utf8Data)
-
-        request.httpBody = body
-        return request
-    }
-
-    static func makeOpenAIChatAudioRequest(
-        wavData: Data,
-        baseURL: String,
-        model: String,
-        apiKey: String,
-        systemPrompt: String,
-        useDataURI: Bool,
-        streamSSE: Bool = false,
-        timeoutSeconds: Double
-    ) throws -> URLRequest {
-        let base = normalizedBaseURL(baseURL, fallback: CloudProviderKind.openAICompatible.defaultBaseURL)
-        let urlString = base.hasSuffix("/chat/completions") ? base : "\(base)/chat/completions"
-        guard let url = URL(string: urlString) else {
-            throw CloudDictationError.invalidEndpoint(urlString)
-        }
-
-        var request = URLRequest(url: url, timeoutInterval: timeoutSeconds)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if streamSSE {
-            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        }
-
-        let b64 = wavData.base64EncodedString()
-        let audioPayload: [String: Any] = [
-            "data": useDataURI ? "data:audio/wav;base64,\(b64)" : b64,
-            "format": "wav",
-        ]
-
-        var payload: [String: Any] = [
-            "model": model,
-            "temperature": 0.1,
-            "messages": [
-                [
-                    "role": "system",
-                    "content": systemPrompt,
-                ],
-                [
-                    "role": "user",
-                    "content": [
-                        [
-                            "type": "text",
-                            "text": "请听这段语音并直接输出整理后的纯文本。",
-                        ],
-                        [
-                            "type": "input_audio",
-                            "input_audio": audioPayload,
-                        ],
-                    ],
-                ],
-            ],
-        ]
-        if streamSSE {
-            payload["stream"] = true
-            payload["stream_options"] = ["include_usage": true]
-            payload["modalities"] = ["text"]
-        }
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
-        return request
-    }
-
-    static func makeOpenAIChatTextRequest(
-        transcript: String,
-        baseURL: String,
-        model: String,
-        apiKey: String,
-        systemPrompt: String,
-        disableThinking: Bool = false,
-        streamSSE: Bool = false,
-        timeoutSeconds: Double
-    ) throws -> URLRequest {
-        let base = normalizedBaseURL(baseURL, fallback: CloudProviderKind.openAICompatible.defaultBaseURL)
-        let urlString = base.hasSuffix("/chat/completions") ? base : "\(base)/chat/completions"
-        guard let url = URL(string: urlString) else {
-            throw CloudDictationError.invalidEndpoint(urlString)
-        }
-
-        var request = URLRequest(url: url, timeoutInterval: timeoutSeconds)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if streamSSE {
-            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        }
-
-        var payload: [String: Any] = [
-            "model": model,
-            "temperature": 0.1,
-            "messages": [
-                ["role": "system", "content": systemPrompt],
-                ["role": "user", "content": transcript],
-            ],
-        ]
-        if disableThinking {
-            payload["enable_thinking"] = false
-        }
-        if streamSSE {
-            payload["stream"] = true
-            payload["stream_options"] = ["include_usage": true]
-            payload["modalities"] = ["text"]
-        }
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
-        return request
-    }
-
-    // MARK: - Response Parsers (Internal Static for Unit Testing)
-
     static func parseText(from data: Data, provider: CloudProviderKind, isDashScopeNativeASR: Bool) throws -> String {
         switch provider {
         case .gemini:
@@ -966,171 +513,11 @@ public struct CloudDictationClient: Sendable {
         }
     }
 
-    static func parseGeminiInteractionsResponse(_ data: Data) throws -> String {
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw CloudDictationError.emptyResponse
-        }
-
-        // 1. Current Interactions API steps schema: trailing `model_output` steps -> `content` text items
-        if let steps = json["steps"] as? [[String: Any]] {
-            var chunks: [String] = []
-            for step in steps where (step["type"] as? String) == "model_output" {
-                if let content = step["content"] as? [[String: Any]] {
-                    for part in content {
-                        if let text = part["text"] as? String, !text.isEmpty {
-                            chunks.append(text)
-                        }
-                    }
-                }
-            }
-            if !chunks.isEmpty {
-                return chunks.joined().trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        }
-
-        // 2. Legacy Interactions API flat `outputs` schema
-        if let outputs = json["outputs"] as? [[String: Any]] {
-            let texts = outputs.compactMap { item -> String? in
-                guard (item["type"] as? String) == "text" || item["type"] == nil else { return nil }
-                return item["text"] as? String
-            }
-            if !texts.isEmpty {
-                return texts.joined().trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        }
-
-        // 3. Fallback for `generateContent`-style proxies (`candidates[0].content.parts`)
-        if let candidates = json["candidates"] as? [[String: Any]],
-           let content = candidates.first?["content"] as? [String: Any],
-           let parts = content["parts"] as? [[String: Any]] {
-            let texts = parts.compactMap { part -> String? in
-                if let t = part["text"] as? String { return t }
-                if let at = part["audio_transcription"] as? [String: Any], let t = at["text"] as? String { return t }
-                return nil
-            }
-            if !texts.isEmpty {
-                return texts.joined().trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        }
-
-        return ""
-    }
-
-    static func parseDashScopeMultimodalResponse(_ data: Data) throws -> String {
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let output = json["output"] as? [String: Any]
-        else {
-            throw CloudDictationError.emptyResponse
-        }
-
-        if let choices = output["choices"] as? [[String: Any]],
-           let message = choices.first?["message"] as? [String: Any] {
-            if let contentArray = message["content"] as? [[String: Any]] {
-                let texts = contentArray.compactMap { $0["text"] as? String }
-                if !texts.isEmpty {
-                    return texts.joined().trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-            }
-            if let contentString = message["content"] as? String {
-                return contentString.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        }
-
-        if let text = output["text"] as? String {
-            return text.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return ""
-    }
-
-    static func parseOpenAITranscriptionResponse(_ data: Data) throws -> String {
-        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let text = json["text"] as? String {
-            return text.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        if let raw = String(data: data, encoding: .utf8) {
-            return raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        throw CloudDictationError.emptyResponse
-    }
-
-    static func parseOpenAIChatResponse(_ data: Data) throws -> String {
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let choices = json["choices"] as? [[String: Any]],
-              let message = choices.first?["message"] as? [String: Any]
-        else {
-            throw CloudDictationError.emptyResponse
-        }
-
-        if let text = message["content"] as? String {
-            return text.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        if let parts = message["content"] as? [[String: Any]] {
-            let texts = parts.compactMap { $0["text"] as? String }
-            return texts.joined().trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return ""
-    }
-
-    /// Parses Server-Sent Events (`text/event-stream`) returned by OpenAI-compatible streaming models such as DashScope `qwen3-omni-flash`.
-    static func parseOpenAIChatSSEResponse(_ data: Data) throws -> CloudTextResponse {
-        guard let raw = String(data: data, encoding: .utf8) else {
-            throw CloudDictationError.emptyResponse
-        }
-        let trimmedRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedRaw.hasPrefix("{") {
-            let text = try parseOpenAIChatResponse(data)
-            return CloudTextResponse(text: text, usage: parseTokenUsage(from: data))
-        }
-
-        var parts: [String] = []
-        var usage: TokenUsage?
-        var sawAnyChunk = false
-
-        for line in raw.components(separatedBy: .newlines) {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.hasPrefix("data:") else { continue }
-            let payloadStr = trimmed.dropFirst("data:".count).trimmingCharacters(in: .whitespaces)
-            guard !payloadStr.isEmpty, payloadStr != "[DONE]" else { continue }
-            guard let chunkData = payloadStr.data(using: .utf8),
-                  let json = try? JSONSerialization.jsonObject(with: chunkData) as? [String: Any]
-            else { continue }
-
-            sawAnyChunk = true
-            if let chunkUsage = parseTokenUsage(from: chunkData) {
-                usage = chunkUsage
-            }
-            if let choices = json["choices"] as? [[String: Any]],
-               let first = choices.first {
-                if let delta = first["delta"] as? [String: Any] {
-                    if let content = delta["content"] as? String {
-                        parts.append(content)
-                    } else if let contentArr = delta["content"] as? [[String: Any]] {
-                        for item in contentArr {
-                            if let t = item["text"] as? String { parts.append(t) }
-                        }
-                    }
-                } else if let message = first["message"] as? [String: Any],
-                          let content = message["content"] as? String {
-                    parts.append(content)
-                }
-            }
-        }
-
-        guard sawAnyChunk else {
-            throw CloudDictationError.emptyResponse
-        }
-        return CloudTextResponse(
-            text: parts.joined().trimmingCharacters(in: .whitespacesAndNewlines),
-            usage: usage
-        )
-    }
-
     static func parseTokenUsage(from data: Data) -> TokenUsage? {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
 
-        // 1. Gemini Interactions (`usage`), DashScope (`usage`), and OpenAI/Groq (`usage`)
         if let usage = json["usage"] as? [String: Any] {
             let input = intValue(usage["total_input_tokens"])
                 ?? intValue(usage["input_tokens"])
@@ -1149,7 +536,6 @@ public struct CloudDictationClient: Sendable {
             }
         }
 
-        // 2. Gemini generateContent proxy fallback (`usageMetadata`)
         if let meta = json["usageMetadata"] as? [String: Any] {
             let input = intValue(meta["promptTokenCount"]) ?? 0
             let output = intValue(meta["candidatesTokenCount"]) ?? 0
@@ -1182,30 +568,6 @@ public struct CloudDictationClient: Sendable {
             }
         }
         return String(data: data.prefix(200), encoding: .utf8) ?? ""
-    }
-
-    /// Strips open-source SenseVoice rich event/emotion tags such as `<|zh|><|NEUTRAL|><|Speech|><|withitn|>`.
-    static func cleanSenseVoiceTags(_ text: String) -> String {
-        guard text.contains("<|") else { return text }
-        let cleaned = text.replacingOccurrences(
-            of: #"<\|[^|>]+?\|>"#,
-            with: "",
-            options: .regularExpression
-        )
-        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    static func mapLanguageToBCP47(_ hint: String) -> String {
-        let trimmed = hint.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.lowercased() != "auto" else { return "" }
-        if trimmed.contains("-") { return trimmed }
-        switch trimmed.lowercased() {
-        case "zh": return "zh-CN"
-        case "en": return "en-US"
-        case "ja": return "ja-JP"
-        case "ko": return "ko-KR"
-        default: return trimmed
-        }
     }
 
     // MARK: - Transport
@@ -1245,8 +607,4 @@ public struct CloudDictationClient: Sendable {
         }
         return data
     }
-}
-
-private extension String {
-    var utf8Data: Data { Data(utf8) }
 }
