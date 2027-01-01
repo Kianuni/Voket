@@ -462,12 +462,14 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .tint(.green)
             }
 
             if self.vm.settings.pipelineMode == .twoStage {
                 VStack(alignment: .leading, spacing: 7) {
                     Toggle("第二阶段大模型整理（去改口与排版）", isOn: vm.settings.enableCleanupInTwoStage)
                         .font(.footnote.weight(.medium))
+                        .tint(.green)
 
                     if self.vm.settings.enableCleanupInTwoStage {
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -519,6 +521,7 @@ struct SettingsView: View {
 
                         Toggle("整理复用同一服务商与 Key", isOn: vm.settings.shareProviderForCleanup)
                             .font(.caption)
+                            .tint(.green)
 
                         if !self.vm.settings.shareProviderForCleanup {
                             Picker("整理服务商", selection: vm.settings.cleanupProvider) {
@@ -562,6 +565,7 @@ struct SettingsView: View {
 
                     Toggle("英文单词结尾自动补空格", isOn: vm.settings.appendTrailingSpaceForLatin)
                         .font(.caption)
+                        .tint(.green)
                 }
                 .padding(.top, 8)
             } label: {
