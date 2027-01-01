@@ -60,7 +60,7 @@ public final class GeminiLiveTranscribeSession: RealtimeTranscribeSessionProtoco
         }
     }
 
-    public init(session: URLSession = .shared) {
+    public init(session: URLSession = VoketURLSessionFactory.sharedEphemeral) {
         self.session = session
     }
 
@@ -614,6 +614,8 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
     /// 320 ms trailing silence (5,120 Int16 zero samples = 10,240 bytes) so DashScope VAD flushes the final syllable cleanly.
     private static let tailSilenceBytes = 10_240
 
+    private var indexedSentences: [Int: String] = [:]
+    private var committedSentenceIDs = Set<Int>()
     private var completedSegments: [String] = []
     private var activeLiveSegment = ""
     private var fatalError: Error?
@@ -630,7 +632,7 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
         }
     }
 
-    public init(session: URLSession = .shared) {
+    public init(session: URLSession = VoketURLSessionFactory.sharedEphemeral) {
         self.session = session
     }
 
@@ -693,6 +695,8 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
             self.isFinishing = false
             self.pcmStaging.removeAll(keepingCapacity: true)
             self.pendingFrames.removeAll(keepingCapacity: true)
+            self.indexedSentences.removeAll()
+            self.committedSentenceIDs.removeAll()
             self.completedSegments.removeAll()
             self.activeLiveSegment = ""
             self.fatalError = nil
@@ -856,6 +860,22 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
 
     // MARK: - Internal Transport
 
+    /// Joins finalized/live transcript segments, inserting a single space across ASCII word boundaries while leaving CJK seamless.
+    static func joinSegments(_ segments: [String]) -> String {
+        var result = ""
+        for raw in segments {
+            let segment = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !segment.isEmpty else { continue }
+            if let last = result.last, let first = segment.first,
+               last.isASCII, !last.isWhitespace,
+               first.isASCII, (first.isLetter || first.isNumber) {
+                result.append(" ")
+            }
+            result.append(segment)
+        }
+        return result
+    }
+
     private func flushActivePartialLocked() {
         let trimmed = activeLiveSegment.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
@@ -865,10 +885,13 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
     }
 
     private func combinedTranscriptLocked() -> String {
-        let base = completedSegments.joined()
-        if activeLiveSegment.isEmpty { return base }
-        if activeLiveSegment.hasPrefix(base) { return activeLiveSegment }
-        return base + activeLiveSegment
+        var ordered: [String] = indexedSentences.keys.sorted().compactMap { indexedSentences[$0] }
+        ordered.append(contentsOf: completedSegments)
+        let base = Self.joinSegments(ordered)
+        let live = activeLiveSegment.trimmingCharacters(in: .whitespacesAndNewlines)
+        if live.isEmpty { return base }
+        if live.hasPrefix(base) { return live }
+        return Self.joinSegments([base, live])
     }
 
     private func enqueueAudioChunk(_ pcm: Data, wireProtocol: WireProtocol) {
@@ -964,8 +987,29 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
                 let text = (sentence["text"] as? String) ?? ""
                 let draft = ((sentence["stash"] as? [String: Any])?["text"] as? String) ?? ""
                 let sentenceEnd = (sentence["sentence_end"] as? Bool) == true
+                let sentenceID = sentence["sentence_id"] as? Int
 
-                let combined: String = lock.withLock {
+                let combined: String? = lock.withLock {
+                    if let id = sentenceID, id > 0 {
+                        if self.committedSentenceIDs.contains(id) && !sentenceEnd {
+                            return nil
+                        }
+                        let clean = (sentenceEnd ? text : (text + draft)).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if clean.isEmpty && !sentenceEnd {
+                            return nil
+                        }
+                        if !clean.isEmpty {
+                            self.indexedSentences[id] = clean
+                        }
+                        if sentenceEnd {
+                            self.committedSentenceIDs.insert(id)
+                            self.activeLiveSegment = draft
+                        } else {
+                            self.activeLiveSegment = ""
+                        }
+                        return self.combinedTranscriptLocked()
+                    }
+
                     if sentenceEnd {
                         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !clean.isEmpty {
@@ -977,7 +1021,9 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
                     }
                     return self.combinedTranscriptLocked()
                 }
-                onDisplayTextChanged?(combined, sentenceEnd)
+                if let combined {
+                    onDisplayTextChanged?(combined, sentenceEnd)
+                }
 
             case "task-finished":
                 let combined: String = lock.withLock {
@@ -1120,7 +1166,7 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
         wireProtocol: WireProtocol? = nil
     ) throws -> URL {
         let resolvedProtocol = wireProtocol ?? selectWireProtocol(model: model, baseURL: baseURL)
-        var base = CloudDictationClient.normalizedBaseURL(baseURL, fallback: CloudProviderKind.dashscope.defaultBaseURL)
+        var base = CloudDictationClient.normalizedDashScopeBaseURL(baseURL)
         if base.hasSuffix("/compatible-mode/v1") {
             base = String(base.dropLast("/compatible-mode/v1".count))
         }

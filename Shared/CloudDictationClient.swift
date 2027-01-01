@@ -86,11 +86,38 @@ public struct CloudTextResponse: Equatable, Sendable {
     }
 }
 
+/// Ephemeral, no-cache, no-cookie, no-redirect URLSession factory to keep API keys and audio strictly isolated.
+public enum VoketURLSessionFactory {
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
+    private static let delegate = NoRedirectDelegate()
+
+    public static let sharedEphemeral: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.httpShouldSetCookies = false
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    }()
+}
+
 /// Pure URLSession HTTP client supporting Alibaba DashScope, Google Gemini Interactions API, and OpenAI-compatible/Groq endpoints.
 public struct CloudDictationClient: Sendable {
     private let session: URLSession
 
-    public init(session: URLSession = .shared) {
+    public init(session: URLSession = VoketURLSessionFactory.sharedEphemeral) {
         self.session = session
     }
 
@@ -507,8 +534,28 @@ public struct CloudDictationClient: Sendable {
         return effective.hasSuffix("/") ? String(effective.dropLast()) : effective
     }
 
+    /// Supports standard DashScope domains (`dashscope.aliyuncs.com` / `dashscope-intl.aliyuncs.com`),
+    /// regional workspace MaaS domains (`{WorkspaceId}.cn-beijing.maas.aliyuncs.com`), or bare workspace IDs.
+    static func normalizedDashScopeBaseURL(_ raw: String) -> String {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return CloudProviderKind.dashscope.defaultBaseURL
+        }
+        while trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        let lower = trimmed.lowercased()
+        if !lower.contains("://") {
+            if !lower.contains(".") && lower.range(of: #"^[a-z0-9][a-z0-9-]{1,62}$"#, options: .regularExpression) != nil {
+                return "https://\(lower).cn-beijing.maas.aliyuncs.com"
+            }
+            return "https://\(trimmed)"
+        }
+        return trimmed
+    }
+
     static func dashScopeCompatibleBaseURL(_ raw: String) -> String {
-        let base = normalizedBaseURL(raw, fallback: CloudProviderKind.dashscope.defaultBaseURL)
+        let base = normalizedDashScopeBaseURL(raw)
         if base.hasSuffix("/compatible-mode/v1") {
             return base
         }
@@ -687,7 +734,7 @@ public struct CloudDictationClient: Sendable {
         languageHint: String,
         timeoutSeconds: Double
     ) throws -> URLRequest {
-        var base = normalizedBaseURL(baseURL, fallback: CloudProviderKind.dashscope.defaultBaseURL)
+        var base = normalizedDashScopeBaseURL(baseURL)
         if base.hasSuffix("/compatible-mode/v1") {
             base = String(base.dropLast("/compatible-mode/v1".count))
         }

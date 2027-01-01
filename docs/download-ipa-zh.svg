@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="268" height="46" viewBox="0 0 268 46" role="img" aria-label="下载 Voket 1.0.1 自签名 IPA">
+  <rect x="0.5" y="0.5" width="267" height="45" rx="12" fill="#141518" stroke="#FFFFFF" stroke-opacity="0.14"/>
+  <g transform="translate(24 14)" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M9 2v11"/>
+    <path d="M4.5 8.5L9 13l4.5-4.5"/>
+    <path d="M3 16h12"/>
+  </g>
+  <text x="50" y="28" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'SF Pro Text', sans-serif" font-size="14.5" font-weight="600">下载 Voket 1.0.1 (自签名 IPA)</text>
+</svg>

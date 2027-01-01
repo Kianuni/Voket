@@ -115,6 +115,9 @@ public enum ModelPricingEstimator {
         switch provider {
         case .dashscope:
             let isIntl = lowerURL.contains("dashscope-intl")
+                || lowerURL.contains("ap-southeast-1")
+                || lowerURL.contains("us-east-1")
+                || lowerURL.contains("eu-central-1")
             if lowerModel.contains("qwen-audio-4-asr-streaming") {
                 // Official DashScope billing: rounded to whole seconds (Beijing ¥0.00025/s, Intl ¥0.000365/s)
                 let billedSec = audioSeconds > 0 ? max(1.0, audioSeconds.rounded()) : 0

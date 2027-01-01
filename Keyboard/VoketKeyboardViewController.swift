@@ -435,8 +435,10 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
     // MARK: - Record Button Gesture (Tap-to-Toggle + Press-and-Hold)
 
     @objc private func recordTouchDown() {
-        UIView.animate(withDuration: 0.12) {
-            self.recordButton.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+        if !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.12) {
+                self.recordButton.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+            }
         }
         switch state {
         case .loading:
@@ -455,8 +457,12 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
     }
 
     @objc private func recordTouchUp() {
-        UIView.animate(withDuration: 0.18, delay: 0, usingSpringWithDamping: 0.75, initialSpringVelocity: 0.4) {
-            self.recordButton.transform = .identity
+        if UIAccessibility.isReduceMotionEnabled {
+            recordButton.transform = .identity
+        } else {
+            UIView.animate(withDuration: 0.18, delay: 0, usingSpringWithDamping: 0.75, initialSpringVelocity: 0.4) {
+                self.recordButton.transform = .identity
+            }
         }
         guard state == .recording || state == .startingMic else {
             pressBeganAt = nil
@@ -1541,12 +1547,17 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
     }
 
     @objc private func floatingButtonDown(_ sender: UIButton) {
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
         UIView.animate(withDuration: 0.10) {
             sender.transform = CGAffineTransform(scaleX: 0.91, y: 0.91)
         }
     }
 
     @objc private func floatingButtonUp(_ sender: UIButton) {
+        if UIAccessibility.isReduceMotionEnabled {
+            sender.transform = .identity
+            return
+        }
         UIView.animate(withDuration: 0.18, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.4) {
             sender.transform = .identity
         }
@@ -1603,6 +1614,10 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
     }
 
     private func updateHaloScale(rms: Float) {
+        guard !UIAccessibility.isReduceMotionEnabled else {
+            haloRingView.transform = .identity
+            return
+        }
         let level = CGFloat(min(1.0, max(0.0, pow(Double(rms) * 5.0, 0.7))))
         let scaleX = 1.0 + level * 0.08
         let scaleY = 1.0 + level * 0.22
@@ -1619,6 +1634,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
 
         let isFocusedVoiceMode = (state == .startingMic || state == .recording || state == .processing)
         let isCapturingVoice = (state == .startingMic || state == .recording)
+        let reduceMotion = UIAccessibility.isReduceMotionEnabled
 
         let applyVisuals = {
             self.recordButton.backgroundColor = self.state == .loading ? UIColor.systemGray3 : self.primaryInkBackground
@@ -1638,8 +1654,11 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             self.dismissButton.alpha = chromeAlpha
             self.topCaptionLabel.alpha = isFocusedVoiceMode ? 0 : ((self.topCaptionLabel.text?.isEmpty == false) ? 1 : 0)
 
-            // Upper stage smoothly reveals the frosted Live Preview Sheet while speaking or finalizing
+            // Upper stage smoothly reveals the frosted Live Preview Sheet in place (instant when Reduce Motion is on)
             self.livePreviewCard.alpha = isFocusedVoiceMode ? 1 : 0
+            self.livePreviewCard.transform = (isFocusedVoiceMode || reduceMotion)
+                ? .identity
+                : CGAffineTransform(scaleX: 0.96, y: 0.96)
             self.livePreviewDot.alpha = isCapturingVoice ? 1 : 0.35
 
             // Bottom dock transitions without jumping vertically
@@ -1654,11 +1673,11 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             self.view.layoutIfNeeded()
         }
 
-        if animated {
+        if animated && !reduceMotion {
             UIView.animate(
-                withDuration: 0.26,
+                withDuration: 0.22,
                 delay: 0,
-                usingSpringWithDamping: 0.84,
+                usingSpringWithDamping: 0.86,
                 initialSpringVelocity: 0.35,
                 options: [.allowUserInteraction, .beginFromCurrentState],
                 animations: applyVisuals

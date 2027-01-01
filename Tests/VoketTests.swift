@@ -687,6 +687,41 @@ final class VoketTests: XCTestCase {
         XCTAssertEqual(store.loadTotals(), .zero)
     }
 
+    func testDashScopeSentenceJoiningWorkspaceDomainsAndEphemeralSession() throws {
+        // 1. ASCII word boundaries gain a single space while Chinese sentences stay seamless
+        XCTAssertEqual(DashScopeLiveTranscribeSession.joinSegments(["Hello", "world"]), "Hello world")
+        XCTAssertEqual(DashScopeLiveTranscribeSession.joinSegments(["OK.", "Next"]), "OK. Next")
+        XCTAssertEqual(DashScopeLiveTranscribeSession.joinSegments(["明天下午两点", "我们去吃饭。"]), "明天下午两点我们去吃饭。")
+
+        // 2. Workspace ID and regional MaaS domains normalize cleanly for both HTTP and WebSocket
+        XCTAssertEqual(
+            CloudDictationClient.normalizedDashScopeBaseURL("ws-abc123"),
+            "https://ws-abc123.cn-beijing.maas.aliyuncs.com"
+        )
+        let wsWorkspaceURL = try DashScopeLiveTranscribeSession.webSocketURL(
+            baseURL: "ws-abc123.ap-southeast-1.maas.aliyuncs.com",
+            model: "qwen-audio-4-asr-streaming"
+        )
+        XCTAssertEqual(wsWorkspaceURL.absoluteString, "wss://ws-abc123.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/inference")
+
+        // International MaaS domain uses Singapore rate (¥0.000365/s vs Beijing ¥0.00025/s)
+        let sgCost = ModelPricingEstimator.estimateStage(
+            provider: .dashscope,
+            baseURL: "https://ws-abc123.ap-southeast-1.maas.aliyuncs.com",
+            model: "qwen-audio-4-asr-streaming",
+            audioSeconds: 4.0,
+            usage: nil,
+            outputCharCount: 0
+        )
+        XCTAssertEqual(sgCost.cny, 4.0 * 0.000365, accuracy: 1e-9)
+
+        // 3. Default session is ephemeral with zero disk cache or cookie persistence
+        let cfg = VoketURLSessionFactory.sharedEphemeral.configuration
+        XCTAssertNil(cfg.urlCache)
+        XCTAssertNil(cfg.httpCookieStorage)
+        XCTAssertFalse(cfg.httpShouldSetCookies)
+    }
+
     // MARK: - Gemini Live Transcribe 1 WebSocket Wire Protocol & Speak-to-Edit `sourceText`
 
     func testGeminiLiveWebSocketWireFramesAndSourceText() throws {
