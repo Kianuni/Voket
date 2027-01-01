@@ -1120,16 +1120,23 @@ private struct PromptAndVocabularyView: View {
 private struct HistoryDetailView: View {
     @Binding var history: [DictationHistoryEntry]
     let historyStore: DictationHistoryStore
+    @State private var totals: CumulativeUsageTotals = .zero
 
     var body: some View {
         List {
-            if !history.isEmpty {
-                let totalTok = history.compactMap(\.totalTokens).reduce(0, +)
-                if totalTok > 0 {
-                    Section {
-                        LabeledContent("累计记录条数", value: "\(history.count) 条")
-                        LabeledContent("累计消耗 Token", value: "\(totalTok) tok")
-                    }
+            if totals.recordCount > 0 || !history.isEmpty {
+                Section {
+                    LabeledContent("累计记录条数", value: "\(totals.recordCount) 条")
+                    LabeledContent("累计语音时长", value: formatDuration(totals.totalAudioSeconds))
+                    LabeledContent("累计消耗 Token", value: "\(totals.totalTokens) tok")
+                    LabeledContent(
+                        "预估累计费用",
+                        value: totals.totalCost.formatted(
+                            zeroLabel: totals.successCount > 0 ? "免费" : "¥0.00"
+                        )
+                    )
+                } footer: {
+                    Text("按各服务商官方标准刊例价估算（含语音时长与文本 Token，不含新人免费额度或折扣），失败记录不计费。")
                 }
             }
 
@@ -1149,8 +1156,8 @@ private struct HistoryDetailView: View {
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
-                            if let tokLine = formatTokens(item) {
-                                Text(tokLine)
+                            if let detailLine = formatUsageAndCost(item) {
+                                Text(detailLine)
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.tertiary)
                             }
@@ -1181,23 +1188,41 @@ private struct HistoryDetailView: View {
                 }
             }
 
-            if !history.isEmpty {
+            if !history.isEmpty || totals.recordCount > 0 {
                 Section {
                     Button("清空历史记录", role: .destructive) {
                         historyStore.clear()
                         history = []
+                        totals = .zero
                     }
                 }
             }
         }
         .navigationTitle("历史与用量")
+        .onAppear {
+            refreshData()
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("刷新") {
-                    history = historyStore.loadEntries()
+                    refreshData()
                 }
             }
         }
+    }
+
+    private func refreshData() {
+        history = historyStore.loadEntries()
+        totals = historyStore.loadTotals()
+    }
+
+    private func formatDuration(_ seconds: Double) -> String {
+        if seconds < 60 {
+            return String(format: "%.1f 秒", seconds)
+        }
+        let mins = Int(seconds) / 60
+        let rem = seconds - Double(mins * 60)
+        return String(format: "%d 分 %.0f 秒", mins, rem)
     }
 
     private func formatMetrics(_ entry: DictationHistoryEntry) -> String {
@@ -1211,15 +1236,23 @@ private struct HistoryDetailView: View {
         return "\(audio) · \(total)"
     }
 
-    private func formatTokens(_ entry: DictationHistoryEntry) -> String? {
-        guard let total = entry.totalTokens, total > 0 else { return nil }
-        let input = entry.inputTokens ?? 0
-        let output = entry.outputTokens ?? 0
-        let thought = entry.thoughtTokens ?? 0
-        if thought > 0 {
-            return "\(total) tok（入 \(input) · 思 \(thought) · 出 \(output)）"
+    private func formatUsageAndCost(_ entry: DictationHistoryEntry) -> String? {
+        if let err = entry.errorMessage, !err.isEmpty { return nil }
+        var segments: [String] = []
+        if let total = entry.totalTokens, total > 0 {
+            let input = entry.inputTokens ?? 0
+            let output = entry.outputTokens ?? 0
+            let thought = entry.thoughtTokens ?? 0
+            if thought > 0 {
+                segments.append("\(total) tok（入 \(input) · 思 \(thought) · 出 \(output)）")
+            } else {
+                segments.append("\(total) tok（入 \(input) · 出 \(output)）")
+            }
         }
-        return "\(total) tok（入 \(input) · 出 \(output)）"
+        let cost = entry.resolvedCost
+        let costText = cost.formatted(zeroLabel: "免费", prefix: "≈ ")
+        segments.append(costText)
+        return segments.joined(separator: " · ")
     }
 }
 

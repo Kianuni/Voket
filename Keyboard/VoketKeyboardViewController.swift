@@ -848,6 +848,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
 
             var resolvedText = rawCommandText
             var editMs = 0
+            var editUsage: TokenUsage? = nil
             var totalUsage = result.usage
 
             // Gemini Live natively embeds `sourceText` in its WebSocket setup; DashScope Live transcribes
@@ -875,6 +876,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                     if !cleaned.isEmpty {
                         resolvedText = cleaned
                     }
+                    editUsage = edited.usage
                     totalUsage = TokenUsage.combine(result.usage, edited.usage)
                 } catch is CancellationError {
                     await MainActor.run {
@@ -959,6 +961,19 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                     self.updateUI(statusMessage: String(format: "%@ · %.2fs%@", verb, waitSec, tokSuffix), isError: false, animated: true)
                 }
 
+                let liveCost = ModelPricingEstimator.estimate(
+                    asrProvider: settings.asrProvider,
+                    asrBaseURL: settings.asrBaseURL,
+                    asrModel: settings.asrModel,
+                    audioSeconds: audioSeconds,
+                    asrUsage: result.usage,
+                    outputCharCount: finalText.count,
+                    cleanupProvider: editUsage != nil ? settings.effectiveCleanupProvider : nil,
+                    cleanupBaseURL: editUsage != nil ? settings.effectiveCleanupBaseURL : nil,
+                    cleanupModel: editUsage != nil ? CloudDictationPipeline.resolvedSpeakToEditModel(for: settings) : nil,
+                    cleanupUsage: editUsage
+                )
+
                 self.historyStore.append(
                     DictationHistoryEntry(
                         providerSummary: settings.shortStatusBadge,
@@ -968,7 +983,8 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                         totalMs: totalMs,
                         rawTranscript: rawCommandText,
                         finalText: finalText,
-                        usage: totalUsage
+                        usage: totalUsage,
+                        cost: liveCost
                     )
                 )
                 self.prewarmStandbyIfNeeded()

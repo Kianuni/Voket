@@ -592,6 +592,101 @@ final class VoketTests: XCTestCase {
         XCTAssertEqual(hostResolved, extResolved)
     }
 
+    func testOfficialPricingEstimatorAndCumulativeUsageTotals() {
+        // 1. DashScope streaming (2.1s -> rounded 2s * ¥0.00025 = ¥0.0005) + qwen-flash (139 in, 2 out)
+        let dashCost = ModelPricingEstimator.estimate(
+            asrProvider: .dashscope,
+            asrBaseURL: "https://dashscope.aliyuncs.com",
+            asrModel: "qwen-audio-4-asr-streaming",
+            audioSeconds: 2.1,
+            asrUsage: nil,
+            outputCharCount: 2,
+            cleanupProvider: .dashscope,
+            cleanupBaseURL: "https://dashscope.aliyuncs.com",
+            cleanupModel: "qwen-flash",
+            cleanupUsage: TokenUsage(inputTokens: 139, outputTokens: 2, totalTokens: 141)
+        )
+        XCTAssertEqual(dashCost.cny, 0.0005 + (139.0 * 0.15 + 2.0 * 1.50) / 1_000_000.0, accuracy: 1e-9)
+        XCTAssertEqual(dashCost.usd, 0)
+        XCTAssertEqual(dashCost.formatted(), "¥0.0005")
+
+        // 2. Gemini Transcribe Live 1 (4s -> fallback 100 audio tok @ $2.50/1M + 20 output tok @ $15/1M)
+        let geminiCost = ModelPricingEstimator.estimateStage(
+            provider: .gemini,
+            baseURL: "https://generativelanguage.googleapis.com",
+            model: "gemini-transcribe-live-1",
+            audioSeconds: 4.0,
+            usage: TokenUsage(inputTokens: 100, outputTokens: 20, totalTokens: 120),
+            outputCharCount: 10
+        )
+        XCTAssertEqual(geminiCost.usd, (100.0 * 2.50 + 20.0 * 15.00) / 1_000_000.0, accuracy: 1e-9)
+        XCTAssertEqual(geminiCost.formatted(), "$0.0006")
+
+        // 3. Combined native-currency formatting (CNY + USD)
+        let combined = dashCost + geminiCost
+        XCTAssertEqual(combined.formatted(), "¥0.0005 + $0.0006")
+
+        // 4. SiliconFlow SenseVoiceSmall + Qwen2.5-7B-Instruct are free-tier (¥0)
+        let sfCost = ModelPricingEstimator.estimate(
+            asrProvider: .openAICompatible,
+            asrBaseURL: "https://api.siliconflow.cn/v1",
+            asrModel: "FunAudioLLM/SenseVoiceSmall",
+            audioSeconds: 5.0,
+            asrUsage: nil,
+            outputCharCount: 12,
+            cleanupProvider: .openAICompatible,
+            cleanupBaseURL: "https://api.siliconflow.cn/v1",
+            cleanupModel: "Qwen/Qwen2.5-7B-Instruct",
+            cleanupUsage: TokenUsage(inputTokens: 200, outputTokens: 20, totalTokens: 220)
+        )
+        XCTAssertTrue(sfCost.isZero)
+        XCTAssertEqual(sfCost.formatted(zeroLabel: "免费"), "免费")
+
+        // 5. Cumulative totals persist beyond 25 rolling history items and ignore failed entries
+        let suiteName = "dev.voket.Voket.tests.totals.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = DictationHistoryStore(defaults: defaults)
+
+        for _ in 0..<30 {
+            store.append(
+                DictationHistoryEntry(
+                    providerSummary: "百炼 实时流式",
+                    audioSeconds: 4.0,
+                    asrMs: 150,
+                    cleanupMs: 0,
+                    totalMs: 150,
+                    rawTranscript: "测试",
+                    finalText: "测试",
+                    cost: CostEstimate(cny: 0.001)
+                )
+            )
+        }
+        store.append(
+            DictationHistoryEntry(
+                providerSummary: "百炼 实时流式",
+                audioSeconds: 2.0,
+                asrMs: 0,
+                cleanupMs: 0,
+                totalMs: 200,
+                rawTranscript: "",
+                finalText: "",
+                errorMessage: "404"
+            )
+        )
+
+        XCTAssertEqual(store.loadEntries().count, 25)
+        let totals = store.loadTotals()
+        XCTAssertEqual(totals.recordCount, 31)
+        XCTAssertEqual(totals.successCount, 30)
+        XCTAssertEqual(totals.totalAudioSeconds, 120.0, accuracy: 0.01)
+        XCTAssertEqual(totals.totalCostCNY, 0.030, accuracy: 1e-6)
+        XCTAssertEqual(totals.totalCost.formatted(), "¥0.030")
+
+        store.clear()
+        XCTAssertEqual(store.loadTotals(), .zero)
+    }
+
     // MARK: - Gemini Live Transcribe 1 WebSocket Wire Protocol & Speak-to-Edit `sourceText`
 
     func testGeminiLiveWebSocketWireFramesAndSourceText() throws {

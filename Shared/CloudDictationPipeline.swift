@@ -63,24 +63,30 @@ public struct CloudDictationPipeline: Sendable {
             let asrMs: Int
             let cleanupMs: Int
             let usage: TokenUsage?
+            let asrModelUsed: String
+            let asrUsage: TokenUsage?
+            var cleanupModelUsed: String? = nil
+            var cleanupUsage: TokenUsage? = nil
 
             switch settings.pipelineMode {
             case .realtimeStreaming:
                 // Fallback unary path (e.g. one-tap retry after a WebSocket drop or DashScope Speak-to-Edit retry)
                 let stageStart = ContinuousClock.now
                 if settings.asrProvider == .dashscope {
+                    asrModelUsed = "qwen-audio-4-asr"
                     let asrResponse = try await client.transcribeAudio(
                         audio: compactAudio,
                         wavFallback: wavFallback,
                         provider: .dashscope,
                         baseURL: settings.asrBaseURL,
-                        model: "qwen-audio-4-asr",
+                        model: asrModelUsed,
                         apiKey: keys.asrKey,
                         vocabulary: vocabulary,
                         languageHint: settings.languageHint,
                         timeoutSeconds: settings.timeoutSeconds
                     )
                     asrMs = Self.elapsedMs(since: stageStart)
+                    asrUsage = asrResponse.usage
                     rawText = asrResponse.text.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !editTarget.isEmpty, !rawText.isEmpty {
                         let cleanupStart = ContinuousClock.now
@@ -91,6 +97,8 @@ public struct CloudDictationPipeline: Sendable {
                             keys: keys
                         )
                         cleanupMs = Self.elapsedMs(since: cleanupStart)
+                        cleanupModelUsed = Self.resolvedSpeakToEditModel(for: settings)
+                        cleanupUsage = edited.usage
                         finalText = Self.postProcessOutput(edited.text.isEmpty ? rawText : edited.text)
                         usage = TokenUsage.combine(asrResponse.usage, edited.usage)
                     } else {
@@ -105,6 +113,7 @@ public struct CloudDictationPipeline: Sendable {
                     } else {
                         fallbackModel = settings.asrModel
                     }
+                    asrModelUsed = fallbackModel
                     let response = try await client.directAudioToText(
                         audio: compactAudio,
                         wavFallback: wavFallback,
@@ -120,6 +129,7 @@ public struct CloudDictationPipeline: Sendable {
                         timeoutSeconds: settings.timeoutSeconds
                     )
                     asrMs = Self.elapsedMs(since: stageStart)
+                    asrUsage = response.usage
                     cleanupMs = 0
                     rawText = response.text
                     finalText = Self.postProcessOutput(response.text)
@@ -128,6 +138,7 @@ public struct CloudDictationPipeline: Sendable {
 
             case .directMultimodal:
                 let stageStart = ContinuousClock.now
+                asrModelUsed = settings.asrModel
                 let response = try await client.directAudioToText(
                     audio: compactAudio,
                     wavFallback: wavFallback,
@@ -143,6 +154,7 @@ public struct CloudDictationPipeline: Sendable {
                     timeoutSeconds: settings.timeoutSeconds
                 )
                 asrMs = Self.elapsedMs(since: stageStart)
+                asrUsage = response.usage
                 rawText = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !editTarget.isEmpty,
                    !rawText.isEmpty,
@@ -156,6 +168,8 @@ public struct CloudDictationPipeline: Sendable {
                         keys: keys
                     )
                     cleanupMs = Self.elapsedMs(since: cleanupStart)
+                    cleanupModelUsed = Self.resolvedSpeakToEditModel(for: settings)
+                    cleanupUsage = edited.usage
                     finalText = Self.postProcessOutput(edited.text.isEmpty ? rawText : edited.text)
                     usage = TokenUsage.combine(response.usage, edited.usage)
                 } else {
@@ -166,6 +180,7 @@ public struct CloudDictationPipeline: Sendable {
 
             case .twoStage:
                 let asrStart = ContinuousClock.now
+                asrModelUsed = settings.asrModel
                 let asrResponse = try await client.transcribeAudio(
                     audio: compactAudio,
                     wavFallback: wavFallback,
@@ -178,6 +193,7 @@ public struct CloudDictationPipeline: Sendable {
                     timeoutSeconds: settings.timeoutSeconds
                 )
                 asrMs = Self.elapsedMs(since: asrStart)
+                asrUsage = asrResponse.usage
                 rawText = asrResponse.text.trimmingCharacters(in: .whitespacesAndNewlines)
 
                 let trimmedCleanupModel = settings.cleanupModel.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -202,6 +218,12 @@ public struct CloudDictationPipeline: Sendable {
                         timeoutSeconds: settings.timeoutSeconds
                     )
                     cleanupMs = Self.elapsedMs(since: cleanupStart)
+                    cleanupModelUsed = CloudDictationClient.migratedModel(
+                        for: settings.effectiveCleanupProvider,
+                        baseURL: settings.effectiveCleanupBaseURL,
+                        model: resolvedCleanupModel
+                    )
+                    cleanupUsage = cleanupResponse.usage
                     finalText = Self.postProcessOutput(cleanupResponse.text.isEmpty ? rawText : cleanupResponse.text)
                     usage = TokenUsage.combine(asrResponse.usage, cleanupResponse.usage)
                 } else {
@@ -212,6 +234,18 @@ public struct CloudDictationPipeline: Sendable {
             }
 
             let totalMs = Self.elapsedMs(since: totalStart)
+            let cost = ModelPricingEstimator.estimate(
+                asrProvider: settings.asrProvider,
+                asrBaseURL: settings.asrBaseURL,
+                asrModel: asrModelUsed,
+                audioSeconds: audioSeconds,
+                asrUsage: asrUsage,
+                outputCharCount: finalText.count,
+                cleanupProvider: cleanupModelUsed != nil ? settings.effectiveCleanupProvider : nil,
+                cleanupBaseURL: cleanupModelUsed != nil ? settings.effectiveCleanupBaseURL : nil,
+                cleanupModel: cleanupModelUsed,
+                cleanupUsage: cleanupUsage
+            )
             let outcome = DictationOutcome(
                 rawTranscript: rawText,
                 finalText: finalText,
@@ -232,7 +266,8 @@ public struct CloudDictationPipeline: Sendable {
                     totalMs: totalMs,
                     rawTranscript: rawText,
                     finalText: finalText,
-                    usage: usage
+                    usage: usage,
+                    cost: cost
                 )
             )
             return outcome
@@ -267,13 +302,7 @@ public struct CloudDictationPipeline: Sendable {
 
         let cleanupProvider = settings.effectiveCleanupProvider
         let cleanupBaseURL = settings.effectiveCleanupBaseURL
-        let rawModel = settings.cleanupModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let model: String
-        if !rawModel.isEmpty {
-            model = CloudDictationClient.migratedModel(for: cleanupProvider, baseURL: cleanupBaseURL, model: rawModel)
-        } else {
-            model = Self.defaultCleanupModel(for: cleanupProvider, baseURL: cleanupBaseURL)
-        }
+        let model = Self.resolvedSpeakToEditModel(for: settings)
 
         let prompt = Self.makeSpeakToEditSystemPrompt(
             selectedText: trimmedSel,
@@ -290,6 +319,16 @@ public struct CloudDictationPipeline: Sendable {
             timeoutSeconds: settings.timeoutSeconds
         )
         return CloudTextResponse(text: Self.postProcessOutput(response.text), usage: response.usage)
+    }
+
+    public static func resolvedSpeakToEditModel(for settings: VoketSettings) -> String {
+        let cleanupProvider = settings.effectiveCleanupProvider
+        let cleanupBaseURL = settings.effectiveCleanupBaseURL
+        let rawModel = settings.cleanupModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rawModel.isEmpty {
+            return CloudDictationClient.migratedModel(for: cleanupProvider, baseURL: cleanupBaseURL, model: rawModel)
+        }
+        return Self.defaultCleanupModel(for: cleanupProvider, baseURL: cleanupBaseURL)
     }
 
     static func defaultCleanupModel(for provider: CloudProviderKind, baseURL: String) -> String {
