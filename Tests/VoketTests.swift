@@ -558,6 +558,40 @@ final class VoketTests: XCTestCase {
         XCTAssertEqual(res.usage?.totalTokens, 103)
     }
 
+    func testProvisioningProfileEntitlementResolutionForResignedIPAs() throws {
+        // Simulate CMS-wrapped embedded.mobileprovision rewritten by a sideload signer with wildcard keychain group
+        let xml = """
+        CMS_BINARY_HEADER<?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>ApplicationIdentifierPrefix</key>
+            <array><string>ABCDE12345</string></array>
+            <key>Entitlements</key>
+            <dict>
+                <key>application-identifier</key>
+                <string>ABCDE12345.dev.voket.Voket.XYZ99</string>
+                <key>com.apple.security.application-groups</key>
+                <array><string>group.dev.voket.Voket.XYZ99</string></array>
+                <key>keychain-access-groups</key>
+                <array><string>ABCDE12345.*</string></array>
+            </dict>
+        </dict>
+        </plist>CMS_TRAILING_SIGNATURE
+        """.data(using: .utf8)!
+
+        let hostResolved = try XCTUnwrap(
+            BundleEntitlements.parseProvisioningProfile(xml, bundleIdentifier: "dev.voket.Voket.XYZ99")
+        )
+        let extResolved = try XCTUnwrap(
+            BundleEntitlements.parseProvisioningProfile(xml, bundleIdentifier: "dev.voket.Voket.XYZ99.Keyboard")
+        )
+        XCTAssertEqual(hostResolved.appGroupID, "group.dev.voket.Voket.XYZ99")
+        XCTAssertEqual(hostResolved.keychainAccessGroup, "ABCDE12345.dev.voket.Voket.XYZ99.shared")
+        // Host app and Keyboard extension MUST converge on identical App Group & Keychain Access Group
+        XCTAssertEqual(hostResolved, extResolved)
+    }
+
     // MARK: - Gemini Live Transcribe 1 WebSocket Wire Protocol & Speak-to-Edit `sourceText`
 
     func testGeminiLiveWebSocketWireFramesAndSourceText() throws {

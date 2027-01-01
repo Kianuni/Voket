@@ -6,6 +6,9 @@ public final class SharedKeychain: @unchecked Sendable {
     public static let shared = SharedKeychain()
 
     public static var defaultService: String {
+        if let hostID = BundleEntitlements.hostBundleIdentifier(from: Bundle.main.bundleIdentifier) {
+            return "\(hostID).apikeys"
+        }
         if let raw = Bundle.main.object(forInfoDictionaryKey: "VoketKeychainService") as? String,
            !raw.isEmpty,
            !raw.contains("$(") {
@@ -15,6 +18,10 @@ public final class SharedKeychain: @unchecked Sendable {
     }
 
     public static var defaultAccessGroup: String? {
+        if let provisioned = BundleEntitlements.current?.keychainAccessGroup,
+           !provisioned.isEmpty {
+            return provisioned
+        }
         guard let raw = Bundle.main.object(forInfoDictionaryKey: "VoketKeychainAccessGroup") as? String else {
             return nil
         }
