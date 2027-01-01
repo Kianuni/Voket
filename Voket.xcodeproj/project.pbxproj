@@ -1,0 +1,708 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		013094E459BE687692422382 /* CloudDictationPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5669E5FE2E2B4EE34BFD6A56 /* CloudDictationPipeline.swift */; };
+		06CBA74D79AA33C8D7AF620B /* VoketConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBDA325697B79249967D7ED8 /* VoketConfig.swift */; };
+		085C7384AF215BF0A8D93073 /* CloudDictationPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5669E5FE2E2B4EE34BFD6A56 /* CloudDictationPipeline.swift */; };
+		087CE2E3E777B8023FC3C75B /* VoketKeyboard.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 7A9CE9515EA265FB5D0179E3 /* VoketKeyboard.appex */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		0B5CDA5C4AC2A0A91F0F1E85 /* VoketConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBDA325697B79249967D7ED8 /* VoketConfig.swift */; };
+		1906F5C2936A1C13BB42DA9F /* CloudDictationClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A5191E021145032BB854208 /* CloudDictationClient.swift */; };
+		1B24B75B92B8F9F0E2EB7E24 /* CloudDictationClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A5191E021145032BB854208 /* CloudDictationClient.swift */; };
+		265B972672C2C0D185B4C9DA /* DictationHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98BAE6CE6346C7101F3C1BAC /* DictationHistory.swift */; };
+		2C2416D8EF6F2B97F5A8A7EF /* VoketConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBDA325697B79249967D7ED8 /* VoketConfig.swift */; };
+		2DAC925D626E44A8A82A0206 /* DictationHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98BAE6CE6346C7101F3C1BAC /* DictationHistory.swift */; };
+		2F76A43554641ECA8B64DE20 /* CloudDictationPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5669E5FE2E2B4EE34BFD6A56 /* CloudDictationPipeline.swift */; };
+		31FECC4B00D8F596C36EBC32 /* WAVEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A5D51F61E58DCF353005E3 /* WAVEncoder.swift */; };
+		33185B0865BF6119A794F87A /* GeminiLiveTranscribeSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 156C488B6FC5D1FF1DE9014D /* GeminiLiveTranscribeSession.swift */; };
+		3CF04A1E532D1BF1D8EEA67F /* SharedKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = C36F96C596B3031EABD83C8C /* SharedKeychain.swift */; };
+		453B117CAF60445F113544A0 /* DictationHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98BAE6CE6346C7101F3C1BAC /* DictationHistory.swift */; };
+		472BE7112D0409DA3E05BAFE /* GeminiLiveTranscribeSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 156C488B6FC5D1FF1DE9014D /* GeminiLiveTranscribeSession.swift */; };
+		4D479EDC09B257240B10B0D0 /* VoketTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8646A8C18F8DEDD105070E4 /* VoketTests.swift */; };
+		5F458E610167E5BEEFE315AC /* WAVEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A5D51F61E58DCF353005E3 /* WAVEncoder.swift */; };
+		6B0EF15F70D0721CA26BB07E /* VoketConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBDA325697B79249967D7ED8 /* VoketConfig.swift */; };
+		789E9DED34CCE39281113A00 /* SharedKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = C36F96C596B3031EABD83C8C /* SharedKeychain.swift */; };
+		85C2923A84AF93AEF55D055F /* VoketTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8646A8C18F8DEDD105070E4 /* VoketTests.swift */; };
+		93BCDE506C041CF42A9FCF63 /* WaveformBarsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A923DEB78992B21607AF23C4 /* WaveformBarsView.swift */; };
+		967E74AD6D422397D32B6C41 /* WAVEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A5D51F61E58DCF353005E3 /* WAVEncoder.swift */; };
+		97E8492415919D26F81143EB /* SharedKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = C36F96C596B3031EABD83C8C /* SharedKeychain.swift */; };
+		A587F2D89872481AD4AEA6FA /* DictationHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98BAE6CE6346C7101F3C1BAC /* DictationHistory.swift */; };
+		A8197FBC6B04BC424FAB7EC0 /* SharedKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = C36F96C596B3031EABD83C8C /* SharedKeychain.swift */; };
+		B0433D50416165EDC47A49F5 /* VoketKeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62E6F19BE18340036756DCF5 /* VoketKeyboardViewController.swift */; };
+		B4D2714EA571FCDE5D8C8146 /* WebAudioCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA2E751E0DB5370153C5A441 /* WebAudioCapture.swift */; };
+		C53FB06CDB10D22D09376544 /* CloudDictationPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5669E5FE2E2B4EE34BFD6A56 /* CloudDictationPipeline.swift */; };
+		CB0F5787F12032DFAB7D90B4 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A5BB8F9FA7345C057E467DC1 /* Assets.xcassets */; };
+		D173F74C7542ADA7AD10FB88 /* GeminiLiveTranscribeSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 156C488B6FC5D1FF1DE9014D /* GeminiLiveTranscribeSession.swift */; };
+		DCCC446849E2D20C1EE68088 /* WAVEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A5D51F61E58DCF353005E3 /* WAVEncoder.swift */; };
+		DFC0C5218790168A90A89B67 /* GeminiLiveTranscribeSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 156C488B6FC5D1FF1DE9014D /* GeminiLiveTranscribeSession.swift */; };
+		E86B105E7E3282100EDAC551 /* CloudDictationClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A5191E021145032BB854208 /* CloudDictationClient.swift */; };
+		EA157AE1B89CE57CA20AB68A /* VoketApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F572E2BA5FB4F6E3E874860 /* VoketApp.swift */; };
+		F1CEAAF54BC7F94FA6D5E26C /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE8156E8633F572E9F7775CD /* SettingsView.swift */; };
+		F2ABD114C8BA2C6D0D95FF7B /* CloudDictationClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A5191E021145032BB854208 /* CloudDictationClient.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		270CF6B2D312B95E37E87708 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 2C2A68BC3180B9C6FD25A709 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 313A19A5552BBE2FD356EC8B;
+			remoteInfo = VoketKeyboard;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		0086B73AF221F870D33EE30A /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				087CE2E3E777B8023FC3C75B /* VoketKeyboard.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		0F572E2BA5FB4F6E3E874860 /* VoketApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoketApp.swift; sourceTree = "<group>"; };
+		156C488B6FC5D1FF1DE9014D /* GeminiLiveTranscribeSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeminiLiveTranscribeSession.swift; sourceTree = "<group>"; };
+		3F2F3647933C730B3EA1520A /* Voket.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Voket.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		40A5D51F61E58DCF353005E3 /* WAVEncoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WAVEncoder.swift; sourceTree = "<group>"; };
+		5669E5FE2E2B4EE34BFD6A56 /* CloudDictationPipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudDictationPipeline.swift; sourceTree = "<group>"; };
+		62E6F19BE18340036756DCF5 /* VoketKeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoketKeyboardViewController.swift; sourceTree = "<group>"; };
+		7A9CE9515EA265FB5D0179E3 /* VoketKeyboard.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = VoketKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		982BFECC3188C806B7DDAAE9 /* VoketTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = VoketTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		98BAE6CE6346C7101F3C1BAC /* DictationHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictationHistory.swift; sourceTree = "<group>"; };
+		9A5191E021145032BB854208 /* CloudDictationClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudDictationClient.swift; sourceTree = "<group>"; };
+		A5BB8F9FA7345C057E467DC1 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A923DEB78992B21607AF23C4 /* WaveformBarsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WaveformBarsView.swift; sourceTree = "<group>"; };
+		BD1713845038CFFD9D81814F /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
+		BD9F7194FCC746405ABE38C2 /* VoketMacTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = VoketMacTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		C36F96C596B3031EABD83C8C /* SharedKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedKeychain.swift; sourceTree = "<group>"; };
+		CBDA325697B79249967D7ED8 /* VoketConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoketConfig.swift; sourceTree = "<group>"; };
+		DA2E751E0DB5370153C5A441 /* WebAudioCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebAudioCapture.swift; sourceTree = "<group>"; };
+		F8646A8C18F8DEDD105070E4 /* VoketTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoketTests.swift; sourceTree = "<group>"; };
+		FE8156E8633F572E9F7775CD /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		1BFF121649B7A6154D4E7B47 = {
+			isa = PBXGroup;
+			children = (
+				4D1E23295C5AAA4842D9E425 /* App */,
+				4B137200CA2CB3B3569B6A04 /* Config */,
+				849C07C33CDA3F1AAB98D483 /* Keyboard */,
+				7786CE0C7AC247D9209AA91A /* Shared */,
+				9A4ED8E784F7BBFBD59C76B2 /* Tests */,
+				C609E820FE52ACD075EA2D83 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		4B137200CA2CB3B3569B6A04 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				BD1713845038CFFD9D81814F /* Signing.xcconfig */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+		4D1E23295C5AAA4842D9E425 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				A5BB8F9FA7345C057E467DC1 /* Assets.xcassets */,
+				FE8156E8633F572E9F7775CD /* SettingsView.swift */,
+				0F572E2BA5FB4F6E3E874860 /* VoketApp.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		7786CE0C7AC247D9209AA91A /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				9A5191E021145032BB854208 /* CloudDictationClient.swift */,
+				5669E5FE2E2B4EE34BFD6A56 /* CloudDictationPipeline.swift */,
+				98BAE6CE6346C7101F3C1BAC /* DictationHistory.swift */,
+				156C488B6FC5D1FF1DE9014D /* GeminiLiveTranscribeSession.swift */,
+				C36F96C596B3031EABD83C8C /* SharedKeychain.swift */,
+				CBDA325697B79249967D7ED8 /* VoketConfig.swift */,
+				40A5D51F61E58DCF353005E3 /* WAVEncoder.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		849C07C33CDA3F1AAB98D483 /* Keyboard */ = {
+			isa = PBXGroup;
+			children = (
+				62E6F19BE18340036756DCF5 /* VoketKeyboardViewController.swift */,
+				A923DEB78992B21607AF23C4 /* WaveformBarsView.swift */,
+				DA2E751E0DB5370153C5A441 /* WebAudioCapture.swift */,
+			);
+			path = Keyboard;
+			sourceTree = "<group>";
+		};
+		9A4ED8E784F7BBFBD59C76B2 /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				F8646A8C18F8DEDD105070E4 /* VoketTests.swift */,
+			);
+			path = Tests;
+			sourceTree = "<group>";
+		};
+		C609E820FE52ACD075EA2D83 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				3F2F3647933C730B3EA1520A /* Voket.app */,
+				7A9CE9515EA265FB5D0179E3 /* VoketKeyboard.appex */,
+				BD9F7194FCC746405ABE38C2 /* VoketMacTests.xctest */,
+				982BFECC3188C806B7DDAAE9 /* VoketTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		313A19A5552BBE2FD356EC8B /* VoketKeyboard */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D665FFFA250CD2AF632758C2 /* Build configuration list for PBXNativeTarget "VoketKeyboard" */;
+			buildPhases = (
+				5A31D01AAA579FDA304F5D8E /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = VoketKeyboard;
+			packageProductDependencies = (
+			);
+			productName = VoketKeyboard;
+			productReference = 7A9CE9515EA265FB5D0179E3 /* VoketKeyboard.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		AAF744682F23AAAAEA068B7F /* Voket */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C44D329E8C51A4C8332914E6 /* Build configuration list for PBXNativeTarget "Voket" */;
+			buildPhases = (
+				70ECF2196B6DD7BF615B7A2B /* Sources */,
+				4F06EBFA8374BCA69FC95031 /* Resources */,
+				0086B73AF221F870D33EE30A /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				64AC82C87ECDD71D80AB3843 /* PBXTargetDependency */,
+			);
+			name = Voket;
+			packageProductDependencies = (
+			);
+			productName = Voket;
+			productReference = 3F2F3647933C730B3EA1520A /* Voket.app */;
+			productType = "com.apple.product-type.application";
+		};
+		F22C6A69158F2F612B0543AB /* VoketMacTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C6807137A7C686AA04E90C65 /* Build configuration list for PBXNativeTarget "VoketMacTests" */;
+			buildPhases = (
+				1F9F33575B3F5970D2BC842D /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = VoketMacTests;
+			packageProductDependencies = (
+			);
+			productName = VoketMacTests;
+			productReference = BD9F7194FCC746405ABE38C2 /* VoketMacTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		F433506D6DE83795C35141C7 /* VoketTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B181EFA3C3D804286D661349 /* Build configuration list for PBXNativeTarget "VoketTests" */;
+			buildPhases = (
+				6BE6F75F034DDFBAE2F90858 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = VoketTests;
+			packageProductDependencies = (
+			);
+			productName = VoketTests;
+			productReference = 982BFECC3188C806B7DDAAE9 /* VoketTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		2C2A68BC3180B9C6FD25A709 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					313A19A5552BBE2FD356EC8B = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+					AAF744682F23AAAAEA068B7F = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+					F22C6A69158F2F612B0543AB = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+					F433506D6DE83795C35141C7 = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 07FBCAF4FCA8FEE87B8DD1D5 /* Build configuration list for PBXProject "Voket" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 1BFF121649B7A6154D4E7B47;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = C609E820FE52ACD075EA2D83 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				AAF744682F23AAAAEA068B7F /* Voket */,
+				313A19A5552BBE2FD356EC8B /* VoketKeyboard */,
+				F433506D6DE83795C35141C7 /* VoketTests */,
+				F22C6A69158F2F612B0543AB /* VoketMacTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		4F06EBFA8374BCA69FC95031 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CB0F5787F12032DFAB7D90B4 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		1F9F33575B3F5970D2BC842D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1906F5C2936A1C13BB42DA9F /* CloudDictationClient.swift in Sources */,
+				013094E459BE687692422382 /* CloudDictationPipeline.swift in Sources */,
+				453B117CAF60445F113544A0 /* DictationHistory.swift in Sources */,
+				D173F74C7542ADA7AD10FB88 /* GeminiLiveTranscribeSession.swift in Sources */,
+				789E9DED34CCE39281113A00 /* SharedKeychain.swift in Sources */,
+				0B5CDA5C4AC2A0A91F0F1E85 /* VoketConfig.swift in Sources */,
+				85C2923A84AF93AEF55D055F /* VoketTests.swift in Sources */,
+				5F458E610167E5BEEFE315AC /* WAVEncoder.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5A31D01AAA579FDA304F5D8E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1B24B75B92B8F9F0E2EB7E24 /* CloudDictationClient.swift in Sources */,
+				2F76A43554641ECA8B64DE20 /* CloudDictationPipeline.swift in Sources */,
+				A587F2D89872481AD4AEA6FA /* DictationHistory.swift in Sources */,
+				472BE7112D0409DA3E05BAFE /* GeminiLiveTranscribeSession.swift in Sources */,
+				3CF04A1E532D1BF1D8EEA67F /* SharedKeychain.swift in Sources */,
+				6B0EF15F70D0721CA26BB07E /* VoketConfig.swift in Sources */,
+				B0433D50416165EDC47A49F5 /* VoketKeyboardViewController.swift in Sources */,
+				DCCC446849E2D20C1EE68088 /* WAVEncoder.swift in Sources */,
+				93BCDE506C041CF42A9FCF63 /* WaveformBarsView.swift in Sources */,
+				B4D2714EA571FCDE5D8C8146 /* WebAudioCapture.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		6BE6F75F034DDFBAE2F90858 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E86B105E7E3282100EDAC551 /* CloudDictationClient.swift in Sources */,
+				085C7384AF215BF0A8D93073 /* CloudDictationPipeline.swift in Sources */,
+				2DAC925D626E44A8A82A0206 /* DictationHistory.swift in Sources */,
+				33185B0865BF6119A794F87A /* GeminiLiveTranscribeSession.swift in Sources */,
+				97E8492415919D26F81143EB /* SharedKeychain.swift in Sources */,
+				2C2416D8EF6F2B97F5A8A7EF /* VoketConfig.swift in Sources */,
+				4D479EDC09B257240B10B0D0 /* VoketTests.swift in Sources */,
+				967E74AD6D422397D32B6C41 /* WAVEncoder.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		70ECF2196B6DD7BF615B7A2B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F2ABD114C8BA2C6D0D95FF7B /* CloudDictationClient.swift in Sources */,
+				C53FB06CDB10D22D09376544 /* CloudDictationPipeline.swift in Sources */,
+				265B972672C2C0D185B4C9DA /* DictationHistory.swift in Sources */,
+				DFC0C5218790168A90A89B67 /* GeminiLiveTranscribeSession.swift in Sources */,
+				F1CEAAF54BC7F94FA6D5E26C /* SettingsView.swift in Sources */,
+				A8197FBC6B04BC424FAB7EC0 /* SharedKeychain.swift in Sources */,
+				EA157AE1B89CE57CA20AB68A /* VoketApp.swift in Sources */,
+				06CBA74D79AA33C8D7AF620B /* VoketConfig.swift in Sources */,
+				31FECC4B00D8F596C36EBC32 /* WAVEncoder.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		64AC82C87ECDD71D80AB3843 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 313A19A5552BBE2FD356EC8B /* VoketKeyboard */;
+			targetProxy = 270CF6B2D312B95E37E87708 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		09A1CF263194FE5BF76CA169 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = BD1713845038CFFD9D81814F /* Signing.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 1.0.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		1E6DF249221034583A1B4C0A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGNING_ALLOWED = NO;
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VOKET_BUNDLE_PREFIX).Voket.MacTests";
+				PRODUCT_NAME = VoketMacTests;
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+		27AEE2DE51AF90270FEB848E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGNING_ALLOWED = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VOKET_BUNDLE_PREFIX).Voket.Tests";
+				PRODUCT_NAME = VoketTests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		35294D7CA576D37EE40C01AC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGNING_ALLOWED = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VOKET_BUNDLE_PREFIX).Voket.Tests";
+				PRODUCT_NAME = VoketTests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		595C1C17CE4863E65D178994 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = App/Voket.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VOKET_BUNDLE_PREFIX).Voket";
+				PRODUCT_NAME = Voket;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		903E82DD3800F2A0A94DFBDB /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = BD1713845038CFFD9D81814F /* Signing.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 1.0.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		C6EB58B084FF709356D01704 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Keyboard/VoketKeyboard.entitlements;
+				INFOPLIST_FILE = Keyboard/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VOKET_BUNDLE_PREFIX).Voket.Keyboard";
+				PRODUCT_NAME = VoketKeyboard;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		C816C9C45C3E71CA610EA491 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Keyboard/VoketKeyboard.entitlements;
+				INFOPLIST_FILE = Keyboard/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VOKET_BUNDLE_PREFIX).Voket.Keyboard";
+				PRODUCT_NAME = VoketKeyboard;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		E1E38580E7EFE2B1684B8DC4 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGNING_ALLOWED = NO;
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VOKET_BUNDLE_PREFIX).Voket.MacTests";
+				PRODUCT_NAME = VoketMacTests;
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+		EF54B4E31E38DD48CBEC4AE6 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = App/Voket.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VOKET_BUNDLE_PREFIX).Voket";
+				PRODUCT_NAME = Voket;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		07FBCAF4FCA8FEE87B8DD1D5 /* Build configuration list for PBXProject "Voket" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				903E82DD3800F2A0A94DFBDB /* Debug */,
+				09A1CF263194FE5BF76CA169 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		B181EFA3C3D804286D661349 /* Build configuration list for PBXNativeTarget "VoketTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				35294D7CA576D37EE40C01AC /* Debug */,
+				27AEE2DE51AF90270FEB848E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C44D329E8C51A4C8332914E6 /* Build configuration list for PBXNativeTarget "Voket" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				EF54B4E31E38DD48CBEC4AE6 /* Debug */,
+				595C1C17CE4863E65D178994 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C6807137A7C686AA04E90C65 /* Build configuration list for PBXNativeTarget "VoketMacTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E1E38580E7EFE2B1684B8DC4 /* Debug */,
+				1E6DF249221034583A1B4C0A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		D665FFFA250CD2AF632758C2 /* Build configuration list for PBXNativeTarget "VoketKeyboard" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C816C9C45C3E71CA610EA491 /* Debug */,
+				C6EB58B084FF709356D01704 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 2C2A68BC3180B9C6FD25A709 /* Project object */;
+}

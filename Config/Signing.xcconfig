@@ -1,0 +1,8 @@
+// Default signing configuration for open-source builds.
+// Copy Config/LocalSigning.xcconfig.example to Config/LocalSigning.xcconfig (gitignored)
+// to configure your own Apple Developer Team ID and reverse-DNS bundle prefix.
+
+DEVELOPMENT_TEAM =
+VOKET_BUNDLE_PREFIX = dev.voket
+
+#include? "LocalSigning.xcconfig"

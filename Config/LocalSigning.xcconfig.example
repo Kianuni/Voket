@@ -1,0 +1,6 @@
+// Copy this file to Config/LocalSigning.xcconfig (gitignored) before building for a physical iPhone.
+// Replace YOUR_TEAM_ID with your 10-character Apple Developer Team ID
+// and dev.yourname with your own reverse-DNS identifier so App Group provisioning is unique.
+
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+VOKET_BUNDLE_PREFIX = dev.yourname

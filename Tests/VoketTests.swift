@@ -1,0 +1,487 @@
+import AudioToolbox
+import Foundation
+import XCTest
+
+final class VoketTests: XCTestCase {
+
+    // MARK: - WAV & Hardware M4A AAC Encoder
+
+    func testWAVHeaderAndPayloadIntegrity() {
+        var pcm = Data(count: 640) // 320 Int16 samples = 20 ms at 16 kHz
+        pcm.withUnsafeMutableBytes { raw in
+            let samples = raw.bindMemory(to: Int16.self)
+            for i in 0..<samples.count {
+                samples[i] = Int16(1200).littleEndian
+            }
+        }
+
+        let wav = WAVEncoder.encodeWAV(pcmData: pcm)
+        XCTAssertEqual(wav.count, 44 + pcm.count)
+        XCTAssertEqual(String(data: wav.subdata(in: 0..<4), encoding: .ascii), "RIFF")
+        XCTAssertEqual(String(data: wav.subdata(in: 8..<12), encoding: .ascii), "WAVE")
+        XCTAssertEqual(String(data: wav.subdata(in: 12..<16), encoding: .ascii), "fmt ")
+        XCTAssertEqual(String(data: wav.subdata(in: 36..<40), encoding: .ascii), "data")
+
+        let sampleRate = wav.subdata(in: 24..<28).withUnsafeBytes { $0.load(as: UInt32.self).littleEndian }
+        let dataSize = wav.subdata(in: 40..<44).withUnsafeBytes { $0.load(as: UInt32.self).littleEndian }
+        XCTAssertEqual(sampleRate, 16_000)
+        XCTAssertEqual(dataSize, UInt32(pcm.count))
+        XCTAssertEqual(WAVEncoder.durationSeconds(pcmByteCount: pcm.count), 0.02, accuracy: 0.0001)
+    }
+
+    func testHardwareM4ACompressionShrinksUploadPayload() throws {
+        // 2 seconds of 440 Hz tone at 16 kHz = 64,000 bytes raw PCM
+        let sampleCount = 32_000
+        var pcm = Data(count: sampleCount * 2)
+        pcm.withUnsafeMutableBytes { raw in
+            let samples = raw.bindMemory(to: Int16.self)
+            for i in 0..<sampleCount {
+                let val = sin(2.0 * .pi * 440.0 * Double(i) / 16_000.0) * 12_000.0
+                samples[i] = Int16(val).littleEndian
+            }
+        }
+
+        let wav = WAVEncoder.encodeWAV(pcmData: pcm)
+        let compact = WAVEncoder.encodeCompactUploadPayload(pcmData: pcm, allowAAC: true)
+        XCTAssertEqual(compact.fileExtension, "m4a")
+        XCTAssertEqual(compact.mimeType, "audio/mp4")
+        // Verify ISO BMFF `ftyp` container signature at bytes 4..<8 and >10x size reduction (64 KB -> ~5 KB)
+        XCTAssertEqual(String(data: compact.data.subdata(in: 4..<8), encoding: .ascii), "ftyp")
+        XCTAssertLessThan(compact.data.count, wav.count / 8)
+
+        // Verify the compacted M4A container decodes cleanly back to the full 32,000 audio frames via AudioToolbox
+        let verifyURL = FileManager.default.temporaryDirectory.appendingPathComponent("verify-\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: verifyURL) }
+        try compact.data.write(to: verifyURL)
+        var readRef: ExtAudioFileRef?
+        XCTAssertEqual(ExtAudioFileOpenURL(verifyURL as CFURL, &readRef), noErr)
+        let reader = try XCTUnwrap(readRef)
+        defer { ExtAudioFileDispose(reader) }
+        var clientFormat = AudioStreamBasicDescription(
+            mSampleRate: 16_000,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
+            mBytesPerPacket: 2,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 2,
+            mChannelsPerFrame: 1,
+            mBitsPerChannel: 16,
+            mReserved: 0
+        )
+        XCTAssertEqual(
+            ExtAudioFileSetProperty(
+                reader,
+                kExtAudioFileProperty_ClientDataFormat,
+                UInt32(MemoryLayout<AudioStreamBasicDescription>.size),
+                &clientFormat
+            ),
+            noErr
+        )
+        var decodedBuf = Data(count: sampleCount * 4)
+        var decodedFrames = UInt32(sampleCount * 2)
+        let readStatus: OSStatus = decodedBuf.withUnsafeMutableBytes { raw in
+            let ab = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(raw.count), mData: raw.baseAddress)
+            var abl = AudioBufferList(mNumberBuffers: 1, mBuffers: ab)
+            return ExtAudioFileRead(reader, &decodedFrames, &abl)
+        }
+        XCTAssertEqual(readStatus, noErr)
+        XCTAssertEqual(Int(decodedFrames), sampleCount)
+    }
+
+    func testSilenceDetectionAndTrimming() {
+        let totalSamples = 40_000
+        var pcm = Data(count: totalSamples * 2)
+        pcm.withUnsafeMutableBytes { raw in
+            let samples = raw.bindMemory(to: Int16.self)
+            for i in 16_000..<24_000 {
+                samples[i] = Int16(3500).littleEndian
+            }
+        }
+
+        XCTAssertTrue(WAVEncoder.hasAudibleSpeech(pcm))
+        XCTAssertFalse(WAVEncoder.hasAudibleSpeech(Data(count: 16_000 * 2)))
+        XCTAssertFalse(WAVEncoder.hasAudibleSpeech(Data(count: 400)))
+
+        let trimmed = WAVEncoder.trimmedPCM(pcm, keepPaddingMs: 100)
+        XCTAssertEqual(trimmed.count, 11_200 * 2)
+    }
+
+    // MARK: - Presets, Open-Source Models & Keychain Slot Isolation
+
+    func testPresetsOpenSourceModelsAndHostKeychainIsolation() {
+        for preset in ProviderPreset.allCases {
+            var s = VoketSettings.defaultSettings()
+            s.applyPreset(preset)
+            XCTAssertFalse(s.asrModel.contains("gemini-2.5"))
+            XCTAssertFalse(s.asrModel.contains("gemini-2.0"))
+            XCTAssertFalse(s.asrModel.contains("gemini-1.5"))
+            XCTAssertFalse(s.cleanupModel.contains("gemini-2.5"))
+            XCTAssertFalse(s.cleanupModel.contains("gemini-2.0"))
+        }
+
+        var sf = VoketSettings.defaultSettings()
+        sf.applyPreset(.siliconFlowSenseVoice)
+        XCTAssertEqual(sf.asrModel, "FunAudioLLM/SenseVoiceSmall")
+        XCTAssertEqual(sf.asrShortVendorName, "硅基流动")
+
+        var dsLive = VoketSettings.defaultSettings()
+        dsLive.applyPreset(.dashscopeLiveStream)
+        XCTAssertEqual(dsLive.pipelineMode, .realtimeStreaming)
+        XCTAssertEqual(dsLive.asrModel, "qwen-audio-4-asr-streaming")
+
+        // Verify SiliconFlow, Groq, Mistral, and OpenAI get isolated Keychain accounts
+        let p = CloudProviderKind.openAICompatible
+        let slots = Set([
+            p.keychainAccount(forBaseURL: "https://api.siliconflow.cn/v1"),
+            p.keychainAccount(forBaseURL: "https://api.groq.com/openai/v1"),
+            p.keychainAccount(forBaseURL: "https://api.mistral.ai/v1"),
+            p.keychainAccount(forBaseURL: "https://api.openai.com/v1"),
+        ])
+        XCTAssertEqual(slots.count, 4)
+    }
+
+    func testSenseVoiceRichTagCleaning() {
+        let raw = "<|zh|><|NEUTRAL|><|Speech|><|withitn|>今天下午三点在南门开会。"
+        XCTAssertEqual(CloudDictationClient.cleanSenseVoiceTags(raw), "今天下午三点在南门开会。")
+        XCTAssertEqual(CloudDictationClient.cleanSenseVoiceTags("普通文本不改动"), "普通文本不改动")
+    }
+
+    func testVocabularyParsingAndPromptComposition() {
+        var settings = VoketSettings.defaultSettings()
+        settings.customVocabularyText = """
+        # 注释行不会进入词表，哪怕带逗号, FakeTerm
+        Voket，AudioWorklet
+        压某 -> YAML; Swfit => Swift
+        voket, XcodeGen; DashScope、AirPods
+        """
+        // ASR hotwords receive ONLY clean target spellings (never "压某", "Swfit", or "FakeTerm")
+        XCTAssertEqual(settings.parsedVocabulary, ["Voket", "AudioWorklet", "YAML", "Swift", "XcodeGen", "DashScope", "AirPods"])
+        XCTAssertEqual(
+            settings.parsedVocabularyDetail.mappings,
+            [
+                VocabularyMapping(wrong: "压某", right: "YAML"),
+                VocabularyMapping(wrong: "Swfit", right: "Swift"),
+            ]
+        )
+        let composed = settings.composedCleanupSystemPrompt
+        XCTAssertTrue(composed.contains("常用专词与正确拼写"))
+        XCTAssertTrue(composed.contains("常见语音误听对照"))
+        XCTAssertTrue(composed.contains("- 压某 -> YAML"))
+        XCTAssertTrue(composed.contains("DashScope"))
+    }
+
+    func testShortUtteranceTwoStageBypassAndTranscriptTagIsolation() {
+        let mappings = [VocabularyMapping(wrong: "压某", right: "YAML")]
+        XCTAssertTrue(CloudDictationPipeline.shouldBypassTwoStageCleanup(rawText: "好的。", mappings: mappings))
+        XCTAssertTrue(CloudDictationPipeline.shouldBypassTwoStageCleanup(rawText: "收到！", mappings: mappings))
+        XCTAssertTrue(CloudDictationPipeline.shouldBypassTwoStageCleanup(rawText: "OK", mappings: mappings))
+        // Mapped misheard short word must NOT bypass cleanup
+        XCTAssertFalse(CloudDictationPipeline.shouldBypassTwoStageCleanup(rawText: "压某", mappings: mappings))
+        // >= 4 meaningful chars runs cleanup as normal
+        XCTAssertFalse(CloudDictationPipeline.shouldBypassTwoStageCleanup(rawText: "明天见吧", mappings: mappings))
+
+        let wrapped = CloudDictationPipeline.wrapTranscriptForPolish("帮我看看这段报错是什么原因")
+        XCTAssertTrue(wrapped.contains("<transcript>\n帮我看看这段报错是什么原因\n</transcript>"))
+    }
+
+    // MARK: - Request Builders & Response Parsers
+
+    func testGeminiDirectAndTranscribeRequestsAndParsing() throws {
+        let m4aData = Data([0x00, 0x00, 0x00, 0x1C, 0x66, 0x74, 0x79, 0x70])
+
+        let directReq = try CloudDictationClient.makeGeminiDirectAudioRequest(
+            audioData: m4aData,
+            mimeType: "audio/mp4",
+            baseURL: "https://generativelanguage.googleapis.com",
+            model: "gemini-helium",
+            apiKey: "test-key",
+            systemPrompt: "Clean speech",
+            timeoutSeconds: 20
+        )
+        XCTAssertEqual(directReq.url?.absoluteString, "https://generativelanguage.googleapis.com/v1/interactions")
+        XCTAssertEqual(directReq.value(forHTTPHeaderField: "x-goog-api-key"), "test-key")
+        let directBody = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(directReq.httpBody)) as? [String: Any])
+        XCTAssertEqual(directBody["model"] as? String, "gemini-helium")
+        XCTAssertEqual(directBody["store"] as? Bool, false)
+        let directGenCfg = try XCTUnwrap(directBody["generation_config"] as? [String: Any])
+        XCTAssertEqual(directGenCfg["thinking_level"] as? String, "minimal")
+        XCTAssertEqual(CloudDictationClient.preferredGeminiThinkingLevel(for: "gemini-3.5-flash-lite"), "minimal")
+        XCTAssertEqual(CloudDictationClient.preferredGeminiThinkingLevel(for: "gemini-4-hydrogen"), "low")
+        XCTAssertNil(CloudDictationClient.preferredGeminiThinkingLevel(for: "gemini-transcribe-1"))
+
+        let transcribeReq = try CloudDictationClient.makeGeminiTranscribeRequest(
+            audioData: m4aData,
+            mimeType: "audio/mp4",
+            baseURL: "https://generativelanguage.googleapis.com/",
+            model: "gemini-transcribe-1",
+            apiKey: "test-key",
+            smartMode: false,
+            vocabulary: ["Voket", "SwiftPM"],
+            languageHint: "zh",
+            timeoutSeconds: 20
+        )
+        XCTAssertEqual(transcribeReq.url?.absoluteString, "https://generativelanguage.googleapis.com/v1beta/interactions")
+        let trBody = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(transcribeReq.httpBody)) as? [String: Any])
+        let genCfg = try XCTUnwrap(trBody["generation_config"] as? [String: Any])
+        let trCfg = try XCTUnwrap(genCfg["transcription_config"] as? [String: Any])
+        XCTAssertEqual(trCfg["custom_vocabulary"] as? [String], ["Voket", "SwiftPM"])
+        XCTAssertEqual(trCfg["language_codes"] as? [String], ["zh-CN"])
+
+        let stepsJSON = """
+        {"id":"int_1","status":"completed","steps":[{"type":"thought","summary":"..."},{"type":"model_output","content":[{"type":"text","text":"周六十二点半去三楼云南菜。"}]}],"usage":{"total_input_tokens":480,"total_output_tokens":28,"total_thought_tokens":12,"total_tokens":520}}
+        """.data(using: .utf8)!
+        XCTAssertEqual(try CloudDictationClient.parseGeminiInteractionsResponse(stepsJSON), "周六十二点半去三楼云南菜。")
+        let parsedGeminiUsage = try XCTUnwrap(CloudDictationClient.parseTokenUsage(from: stepsJSON))
+        XCTAssertEqual(parsedGeminiUsage, TokenUsage(inputTokens: 480, outputTokens: 28, thoughtTokens: 12, totalTokens: 520))
+    }
+
+    func testDashScopeASRAndRealtimeWebSocketBuilders() throws {
+        let req = try CloudDictationClient.makeDashScopeASRRequest(
+            audioData: Data([0x01, 0x02]),
+            mimeType: "audio/mp4",
+            baseURL: "https://dashscope.aliyuncs.com",
+            model: "qwen-audio-4-asr",
+            apiKey: "sk-dash-test",
+            vocabulary: ["Voket", "百炼"],
+            languageHint: "zh",
+            timeoutSeconds: 20
+        )
+        XCTAssertEqual(
+            req.url?.absoluteString,
+            "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
+        )
+        let bodyStr = String(decoding: try XCTUnwrap(req.httpBody), as: UTF8.self)
+        XCTAssertTrue(bodyStr.contains("data:audio/mp4;base64,"))
+
+        // 1. DashScope Inference Duplex binary protocol (`qwen-audio-4-asr-streaming`)
+        XCTAssertEqual(
+            DashScopeLiveTranscribeSession.selectWireProtocol(
+                model: "qwen-audio-4-asr-streaming",
+                baseURL: "https://dashscope.aliyuncs.com"
+            ),
+            .inferenceDuplex
+        )
+        let infURL = try DashScopeLiveTranscribeSession.webSocketURL(
+            baseURL: "https://dashscope.aliyuncs.com",
+            model: "qwen-audio-4-asr-streaming"
+        )
+        XCTAssertEqual(infURL.absoluteString, "wss://dashscope.aliyuncs.com/api-ws/v1/inference")
+        let runTask = try DashScopeLiveTranscribeSession.makeInferenceRunTaskPayload(
+            model: "qwen-audio-4-asr-streaming",
+            taskID: "task123",
+            vocabulary: ["Voket"],
+            disfluencyRemoval: true
+        )
+        XCTAssertTrue(runTask.contains("\"action\":\"run-task\""))
+        XCTAssertTrue(runTask.contains("\"model\":\"qwen-audio-4-asr-streaming\""))
+        XCTAssertTrue(runTask.contains("\"vocabulary\":{\"Voket\":4}"))
+        XCTAssertTrue(DashScopeLiveTranscribeSession.makeInferenceFinishTaskPayload(taskID: "task123").contains("\"action\":\"finish-task\""))
+
+        // 2. DashScope Realtime protocol (`qwen3-asr-flash-realtime`)
+        let rtURL = try DashScopeLiveTranscribeSession.webSocketURL(
+            baseURL: "https://dashscope.aliyuncs.com",
+            model: "qwen3-asr-flash-realtime"
+        )
+        XCTAssertEqual(
+            rtURL.absoluteString,
+            "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3-asr-flash-realtime"
+        )
+        let sessionUpdate = try DashScopeLiveTranscribeSession.makeSessionUpdatePayload(
+            vocabulary: ["Voket"],
+            languageHint: "zh"
+        )
+        XCTAssertTrue(sessionUpdate.contains("\"type\":\"session.update\""))
+        XCTAssertTrue(sessionUpdate.contains("\"sample_rate\":16000"))
+        XCTAssertTrue(sessionUpdate.contains("\"server_vad\""))
+        XCTAssertTrue(DashScopeLiveTranscribeSession.makeSessionFinishPayload().contains("session.finish"))
+    }
+
+    func testOpenAIAndSenseVoiceMultipartRequests() throws {
+        let groqReq = try CloudDictationClient.makeOpenAITranscriptionMultipartRequest(
+            audioData: Data([0x01, 0x02]),
+            fileExtension: "m4a",
+            mimeType: "audio/mp4",
+            baseURL: "https://api.groq.com/openai/v1",
+            model: "whisper-large-v3-turbo",
+            apiKey: "gsk_test",
+            vocabulary: ["XcodeGen"],
+            languageHint: "zh",
+            timeoutSeconds: 20
+        )
+        let groqBody = String(decoding: try XCTUnwrap(groqReq.httpBody), as: UTF8.self)
+        XCTAssertTrue(groqBody.contains("filename=\"dictation.m4a\""))
+        XCTAssertTrue(groqBody.contains("name=\"prompt\"\r\n\r\nXcodeGen"))
+
+        // SenseVoiceSmall on SiliconFlow omits unsupported extra fields (`prompt`/`response_format`)
+        let sfReq = try CloudDictationClient.makeOpenAITranscriptionMultipartRequest(
+            audioData: Data([0x01, 0x02]),
+            fileExtension: "m4a",
+            mimeType: "audio/mp4",
+            baseURL: "https://api.siliconflow.cn/v1",
+            model: "FunAudioLLM/SenseVoiceSmall",
+            apiKey: "sk_sf_test",
+            vocabulary: ["Voket"],
+            languageHint: "zh",
+            timeoutSeconds: 20
+        )
+        let sfBody = String(decoding: try XCTUnwrap(sfReq.httpBody), as: UTF8.self)
+        XCTAssertTrue(sfBody.contains("FunAudioLLM/SenseVoiceSmall"))
+        XCTAssertFalse(sfBody.contains("name=\"prompt\""))
+    }
+
+    func testPipelineEndToEndAndSpeakToEditWithMockURLProtocol() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockCloudURLProtocol.self]
+        let session = URLSession(configuration: config)
+
+        let suiteName = "dev.voket.Voket.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let pipeline = CloudDictationPipeline(
+            client: CloudDictationClient(session: session),
+            historyStore: DictationHistoryStore(defaults: defaults)
+        )
+
+        MockCloudURLProtocol.handler = { request in
+            let url = request.url?.absoluteString ?? ""
+            if url.contains("/audio/transcriptions") {
+                let data = #"{"text":"<|zh|><|NEUTRAL|>把明天改成下周三下午两点"}"#.data(using: .utf8)!
+                return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
+            }
+            if url.contains("/chat/completions") {
+                let data = #"{"choices":[{"message":{"content":"我们下周三下午两点开会。"}}],"usage":{"prompt_tokens":190,"completion_tokens":16,"total_tokens":206}}"#.data(using: .utf8)!
+                return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
+            }
+            throw URLError(.badURL)
+        }
+
+        var pcm = Data(count: 8_000 * 2)
+        pcm.withUnsafeMutableBytes { raw in
+            let samples = raw.bindMemory(to: Int16.self)
+            for i in 0..<samples.count {
+                samples[i] = Int16(2400).littleEndian
+            }
+        }
+
+        var settings = VoketSettings.defaultSettings()
+        settings.applyPreset(.siliconFlowSenseVoice)
+
+        let outcome = try await pipeline.process(
+            pcmData: pcm,
+            settings: settings,
+            keys: ResolvedAPIKeys(asrKey: "sk_mock", cleanupKey: "sk_mock"),
+            selectedTextForEdit: "我们明天开会。"
+        )
+        XCTAssertEqual(outcome.rawTranscript, "把明天改成下周三下午两点")
+        XCTAssertEqual(outcome.finalText, "我们下周三下午两点开会。")
+        XCTAssertEqual(outcome.usage?.totalTokens, 206)
+    }
+
+    // MARK: - Gemini Live Transcribe 1 WebSocket Wire Protocol & Speak-to-Edit `sourceText`
+
+    func testGeminiLiveWebSocketWireFramesAndSourceText() throws {
+        let wsURL = try GeminiLiveTranscribeSession.webSocketURL(baseURL: "https://generativelanguage.googleapis.com")
+        XCTAssertEqual(
+            wsURL.absoluteString,
+            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+        )
+
+        let setupJSON = try GeminiLiveTranscribeSession.makeSetupPayload(
+            model: "gemini-transcribe-live-1",
+            smartMode: true,
+            vocabulary: ["Voket", "WebSocket"],
+            languageHint: "zh",
+            sourceText: "明天十点开会。"
+        )
+        let setupObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(setupJSON.utf8)) as? [String: Any])
+        let setup = try XCTUnwrap(setupObj["setup"] as? [String: Any])
+        XCTAssertEqual(setup["model"] as? String, "models/gemini-transcribe-live-1")
+        let transCfg = try XCTUnwrap(setup["inputAudioTranscription"] as? [String: Any])
+        XCTAssertEqual(transCfg["mode"] as? String, "SMART")
+        XCTAssertEqual(transCfg["sourceText"] as? String, "明天十点开会。")
+        XCTAssertEqual(transCfg["customVocabulary"] as? [String], ["Voket", "WebSocket"])
+        XCTAssertEqual(transCfg["languageCodes"] as? [String], ["zh-CN"])
+
+        let audioJSON = try GeminiLiveTranscribeSession.makeAudioPayload(pcmData: Data([0x01, 0x02, 0x03, 0x04]))
+        XCTAssertTrue(audioJSON.contains("audio/pcm;rate=16000"))
+        XCTAssertEqual(GeminiLiveTranscribeSession.makeAudioStreamEndPayload(), #"{"realtimeInput":{"audioStreamEnd":true}}"#)
+    }
+
+    func testBackwardCompatibleSettingsDecodingWithoutLiveSmartKey() throws {
+        let legacyJSON = """
+        {"pipelineMode":"directMultimodal","asrProvider":"gemini","asrBaseURL":"https://generativelanguage.googleapis.com","asrModel":"gemini-3.5-flash-lite","languageHint":"","enableCleanupInTwoStage":true,"shareProviderForCleanup":true,"cleanupProvider":"gemini","cleanupBaseURL":"https://generativelanguage.googleapis.com","cleanupModel":"gemini-3.5-flash-lite","cleanupPrompt":"test","customVocabularyText":"Voket","timeoutSeconds":30,"appendTrailingSpaceForLatin":false}
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(VoketSettings.self, from: legacyJSON)
+        XCTAssertEqual(decoded.asrModel, "gemini-3.5-flash-lite")
+        XCTAssertTrue(decoded.enableLiveSmartMode)
+    }
+
+    func testFailedDictationVaultPersistenceExpiryAndCleanup() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vault-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let vault = FailedDictationVault(directoryURL: tempDir, maxAgeSeconds: 900)
+        XCTAssertNil(vault.peekValidMeta())
+
+        // Silent audio is ignored so noise taps never pollute retry state
+        let silentPCM = Data(count: 16_000 * 2)
+        XCTAssertNil(vault.save(pcmData: silentPCM, selectedTextForEdit: nil, errorSummary: "timeout"))
+
+        // Audible 1.5s speech + Speak-to-Edit selection is persisted across simulated keyboard reloads
+        var speechPCM = Data(count: 24_000 * 2)
+        speechPCM.withUnsafeMutableBytes { raw in
+            let samples = raw.bindMemory(to: Int16.self)
+            for i in 0..<samples.count {
+                samples[i] = Int16(2600).littleEndian
+            }
+        }
+
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let savedMeta = try XCTUnwrap(
+            vault.save(
+                pcmData: speechPCM,
+                selectedTextForEdit: "  把明天十点改到下午三点  ",
+                errorSummary: "请求超时",
+                now: t0
+            )
+        )
+        XCTAssertEqual(savedMeta.audioSeconds, 1.5, accuracy: 0.01)
+        XCTAssertEqual(savedMeta.selectedTextForEdit, "把明天十点改到下午三点")
+
+        // New instance pointing to same App Group directory recovers full PCM + edit context
+        let reloadedVault = FailedDictationVault(directoryURL: tempDir, maxAgeSeconds: 900)
+        let snapshot = try XCTUnwrap(reloadedVault.loadSnapshot(now: t0.addingTimeInterval(120)))
+        XCTAssertEqual(snapshot.pcmData, speechPCM)
+        XCTAssertEqual(snapshot.meta.selectedTextForEdit, "把明天十点改到下午三点")
+
+        // After 15 minutes TTL, peekValidMeta returns nil and purges files from disk
+        XCTAssertNil(reloadedVault.peekValidMeta(now: t0.addingTimeInterval(901)))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempDir.appendingPathComponent("last_failed.pcm").path))
+    }
+}
+
+private final class MockCloudURLProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let handler = Self.handler else {
+            client?.urlProtocol(self, didFailWithError: URLError(.unknown))
+            return
+        }
+        do {
+            let (response, data) = try handler(request)
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
+}
