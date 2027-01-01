@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-build:
+    name: Core Tests & Unsigned iOS Build
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Run VoketCoreTests (macOS arm64)
+        run: |
+          xcodebuild test \
+            -project Voket.xcodeproj \
+            -scheme VoketCoreTests \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath build/DerivedData
+
+      - name: Verify unsigned iOS Release build (Voket + VoketKeyboard)
+        run: |
+          xcodebuild build \
+            -project Voket.xcodeproj \
+            -scheme Voket \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedDataIOS \
+            VOKET_BUNDLE_PREFIX=dev.voket \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_STYLE=Manual

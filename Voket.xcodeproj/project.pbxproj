@@ -14,29 +14,52 @@
 		0B5CDA5C4AC2A0A91F0F1E85 /* VoketConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBDA325697B79249967D7ED8 /* VoketConfig.swift */; };
 		1906F5C2936A1C13BB42DA9F /* CloudDictationClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A5191E021145032BB854208 /* CloudDictationClient.swift */; };
 		1B24B75B92B8F9F0E2EB7E24 /* CloudDictationClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A5191E021145032BB854208 /* CloudDictationClient.swift */; };
+		1E349CA2BE732F9A34DFFEEE /* BundleEntitlements.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38409A0C555BA52BCA8A3D4F /* BundleEntitlements.swift */; };
+		1F0AFFBE5C20F2CE746ABA5D /* DashScopeLiveTranscribeSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96AC237E1584C4938A621842 /* DashScopeLiveTranscribeSession.swift */; };
+		21CBB22E7A38B1AF14AEF6CF /* PromptAndVocabularyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC95E2F00AA38D1DCB13E910 /* PromptAndVocabularyView.swift */; };
 		265B972672C2C0D185B4C9DA /* DictationHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98BAE6CE6346C7101F3C1BAC /* DictationHistory.swift */; };
+		2B3A8A7F59044B05A5B3921C /* ModelPricingEstimator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 972D96E7FBCBDF9C93EB27A7 /* ModelPricingEstimator.swift */; };
 		2C2416D8EF6F2B97F5A8A7EF /* VoketConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBDA325697B79249967D7ED8 /* VoketConfig.swift */; };
 		2DAC925D626E44A8A82A0206 /* DictationHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98BAE6CE6346C7101F3C1BAC /* DictationHistory.swift */; };
 		2F76A43554641ECA8B64DE20 /* CloudDictationPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5669E5FE2E2B4EE34BFD6A56 /* CloudDictationPipeline.swift */; };
+		318F1B73D323BA06A6771796 /* KeyboardSessionLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A7C84FFFF1D2B6747F02F /* KeyboardSessionLogic.swift */; };
 		31FECC4B00D8F596C36EBC32 /* WAVEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A5D51F61E58DCF353005E3 /* WAVEncoder.swift */; };
 		33185B0865BF6119A794F87A /* GeminiLiveTranscribeSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 156C488B6FC5D1FF1DE9014D /* GeminiLiveTranscribeSession.swift */; };
 		3CF04A1E532D1BF1D8EEA67F /* SharedKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = C36F96C596B3031EABD83C8C /* SharedKeychain.swift */; };
 		453B117CAF60445F113544A0 /* DictationHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98BAE6CE6346C7101F3C1BAC /* DictationHistory.swift */; };
 		472BE7112D0409DA3E05BAFE /* GeminiLiveTranscribeSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 156C488B6FC5D1FF1DE9014D /* GeminiLiveTranscribeSession.swift */; };
 		4D479EDC09B257240B10B0D0 /* VoketTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8646A8C18F8DEDD105070E4 /* VoketTests.swift */; };
+		4F8FAB75230DF1B7F61CB9DD /* KeyboardSessionLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A7C84FFFF1D2B6747F02F /* KeyboardSessionLogic.swift */; };
+		57AE95A88389C0F68469E47E /* ModelPricingEstimator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 972D96E7FBCBDF9C93EB27A7 /* ModelPricingEstimator.swift */; };
 		5F458E610167E5BEEFE315AC /* WAVEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A5D51F61E58DCF353005E3 /* WAVEncoder.swift */; };
 		6B0EF15F70D0721CA26BB07E /* VoketConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBDA325697B79249967D7ED8 /* VoketConfig.swift */; };
+		6C4FFC8105268E386BEA21AD /* FailedDictationVault.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D4A640051AC71191F5DF477 /* FailedDictationVault.swift */; };
 		789E9DED34CCE39281113A00 /* SharedKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = C36F96C596B3031EABD83C8C /* SharedKeychain.swift */; };
+		80C49BF8F1D89B11D7ED3FE1 /* FailedDictationVault.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D4A640051AC71191F5DF477 /* FailedDictationVault.swift */; };
+		8219D519536ED9FA67F72691 /* DashScopeLiveTranscribeSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96AC237E1584C4938A621842 /* DashScopeLiveTranscribeSession.swift */; };
 		85C2923A84AF93AEF55D055F /* VoketTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8646A8C18F8DEDD105070E4 /* VoketTests.swift */; };
+		86767678564508F9B012FEBD /* ModelPricingEstimator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 972D96E7FBCBDF9C93EB27A7 /* ModelPricingEstimator.swift */; };
 		93BCDE506C041CF42A9FCF63 /* WaveformBarsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A923DEB78992B21607AF23C4 /* WaveformBarsView.swift */; };
 		967E74AD6D422397D32B6C41 /* WAVEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A5D51F61E58DCF353005E3 /* WAVEncoder.swift */; };
 		97E8492415919D26F81143EB /* SharedKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = C36F96C596B3031EABD83C8C /* SharedKeychain.swift */; };
+		9A886CA347314F9724CF834D /* BundleEntitlements.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38409A0C555BA52BCA8A3D4F /* BundleEntitlements.swift */; };
+		A4DBE1841AB7DE49BBF7A882 /* DashScopeLiveTranscribeSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96AC237E1584C4938A621842 /* DashScopeLiveTranscribeSession.swift */; };
 		A587F2D89872481AD4AEA6FA /* DictationHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98BAE6CE6346C7101F3C1BAC /* DictationHistory.swift */; };
 		A8197FBC6B04BC424FAB7EC0 /* SharedKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = C36F96C596B3031EABD83C8C /* SharedKeychain.swift */; };
+		A8255D51171F51407618461F /* KeyboardSessionLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A7C84FFFF1D2B6747F02F /* KeyboardSessionLogic.swift */; };
+		A9633474D80B29EA6607BC1C /* FailedDictationVault.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D4A640051AC71191F5DF477 /* FailedDictationVault.swift */; };
 		B0433D50416165EDC47A49F5 /* VoketKeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62E6F19BE18340036756DCF5 /* VoketKeyboardViewController.swift */; };
+		B44A9494CD626F9092BE044F /* DashScopeLiveTranscribeSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96AC237E1584C4938A621842 /* DashScopeLiveTranscribeSession.swift */; };
 		B4D2714EA571FCDE5D8C8146 /* WebAudioCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA2E751E0DB5370153C5A441 /* WebAudioCapture.swift */; };
+		B65D09A18F721E7E28CE0CCC /* FailedDictationVault.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D4A640051AC71191F5DF477 /* FailedDictationVault.swift */; };
+		B81A844DABCAD752BADAEEC9 /* BundleEntitlements.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38409A0C555BA52BCA8A3D4F /* BundleEntitlements.swift */; };
+		C3C093F997BEED82A2AA6926 /* ModelPricingEstimator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 972D96E7FBCBDF9C93EB27A7 /* ModelPricingEstimator.swift */; };
 		C53FB06CDB10D22D09376544 /* CloudDictationPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5669E5FE2E2B4EE34BFD6A56 /* CloudDictationPipeline.swift */; };
+		C7C9C062432D58FEE16C17EA /* BundleEntitlements.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38409A0C555BA52BCA8A3D4F /* BundleEntitlements.swift */; };
+		C8904D6A0FC71A1BC40E8B92 /* KeyboardSessionLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12A7C84FFFF1D2B6747F02F /* KeyboardSessionLogic.swift */; };
+		CAB7558C1F2B3AF98625B5FF /* KeyboardComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5E9C6C82684D254B5E40E15 /* KeyboardComponents.swift */; };
 		CB0F5787F12032DFAB7D90B4 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A5BB8F9FA7345C057E467DC1 /* Assets.xcassets */; };
+		CEA11E046784A331DE54429F /* HistoryDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03C9921B05BBBFAEE821C401 /* HistoryDetailView.swift */; };
 		D173F74C7542ADA7AD10FB88 /* GeminiLiveTranscribeSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 156C488B6FC5D1FF1DE9014D /* GeminiLiveTranscribeSession.swift */; };
 		DCCC446849E2D20C1EE68088 /* WAVEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40A5D51F61E58DCF353005E3 /* WAVEncoder.swift */; };
 		DFC0C5218790168A90A89B67 /* GeminiLiveTranscribeSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 156C488B6FC5D1FF1DE9014D /* GeminiLiveTranscribeSession.swift */; };
@@ -44,6 +67,7 @@
 		EA157AE1B89CE57CA20AB68A /* VoketApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F572E2BA5FB4F6E3E874860 /* VoketApp.swift */; };
 		F1CEAAF54BC7F94FA6D5E26C /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE8156E8633F572E9F7775CD /* SettingsView.swift */; };
 		F2ABD114C8BA2C6D0D95FF7B /* CloudDictationClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A5191E021145032BB854208 /* CloudDictationClient.swift */; };
+		FF8D158622FAF535F8F04381 /* VoketBrandMarkView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F13B8F78062036FA57FE522E /* VoketBrandMarkView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -71,23 +95,32 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		03C9921B05BBBFAEE821C401 /* HistoryDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryDetailView.swift; sourceTree = "<group>"; };
 		0F572E2BA5FB4F6E3E874860 /* VoketApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoketApp.swift; sourceTree = "<group>"; };
 		156C488B6FC5D1FF1DE9014D /* GeminiLiveTranscribeSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeminiLiveTranscribeSession.swift; sourceTree = "<group>"; };
+		2D4A640051AC71191F5DF477 /* FailedDictationVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FailedDictationVault.swift; sourceTree = "<group>"; };
+		38409A0C555BA52BCA8A3D4F /* BundleEntitlements.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BundleEntitlements.swift; sourceTree = "<group>"; };
 		3F2F3647933C730B3EA1520A /* Voket.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Voket.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		40A5D51F61E58DCF353005E3 /* WAVEncoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WAVEncoder.swift; sourceTree = "<group>"; };
 		5669E5FE2E2B4EE34BFD6A56 /* CloudDictationPipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudDictationPipeline.swift; sourceTree = "<group>"; };
 		62E6F19BE18340036756DCF5 /* VoketKeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoketKeyboardViewController.swift; sourceTree = "<group>"; };
 		7A9CE9515EA265FB5D0179E3 /* VoketKeyboard.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = VoketKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		96AC237E1584C4938A621842 /* DashScopeLiveTranscribeSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashScopeLiveTranscribeSession.swift; sourceTree = "<group>"; };
+		972D96E7FBCBDF9C93EB27A7 /* ModelPricingEstimator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelPricingEstimator.swift; sourceTree = "<group>"; };
 		982BFECC3188C806B7DDAAE9 /* VoketTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = VoketTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		98BAE6CE6346C7101F3C1BAC /* DictationHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictationHistory.swift; sourceTree = "<group>"; };
 		9A5191E021145032BB854208 /* CloudDictationClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudDictationClient.swift; sourceTree = "<group>"; };
 		A5BB8F9FA7345C057E467DC1 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A5E9C6C82684D254B5E40E15 /* KeyboardComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardComponents.swift; sourceTree = "<group>"; };
 		A923DEB78992B21607AF23C4 /* WaveformBarsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WaveformBarsView.swift; sourceTree = "<group>"; };
+		AC95E2F00AA38D1DCB13E910 /* PromptAndVocabularyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PromptAndVocabularyView.swift; sourceTree = "<group>"; };
 		BD1713845038CFFD9D81814F /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 		BD9F7194FCC746405ABE38C2 /* VoketMacTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = VoketMacTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		C36F96C596B3031EABD83C8C /* SharedKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedKeychain.swift; sourceTree = "<group>"; };
 		CBDA325697B79249967D7ED8 /* VoketConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoketConfig.swift; sourceTree = "<group>"; };
 		DA2E751E0DB5370153C5A441 /* WebAudioCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebAudioCapture.swift; sourceTree = "<group>"; };
+		F12A7C84FFFF1D2B6747F02F /* KeyboardSessionLogic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardSessionLogic.swift; sourceTree = "<group>"; };
+		F13B8F78062036FA57FE522E /* VoketBrandMarkView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoketBrandMarkView.swift; sourceTree = "<group>"; };
 		F8646A8C18F8DEDD105070E4 /* VoketTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoketTests.swift; sourceTree = "<group>"; };
 		FE8156E8633F572E9F7775CD /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -117,8 +150,11 @@
 			isa = PBXGroup;
 			children = (
 				A5BB8F9FA7345C057E467DC1 /* Assets.xcassets */,
+				03C9921B05BBBFAEE821C401 /* HistoryDetailView.swift */,
+				AC95E2F00AA38D1DCB13E910 /* PromptAndVocabularyView.swift */,
 				FE8156E8633F572E9F7775CD /* SettingsView.swift */,
 				0F572E2BA5FB4F6E3E874860 /* VoketApp.swift */,
+				F13B8F78062036FA57FE522E /* VoketBrandMarkView.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -126,10 +162,15 @@
 		7786CE0C7AC247D9209AA91A /* Shared */ = {
 			isa = PBXGroup;
 			children = (
+				38409A0C555BA52BCA8A3D4F /* BundleEntitlements.swift */,
 				9A5191E021145032BB854208 /* CloudDictationClient.swift */,
 				5669E5FE2E2B4EE34BFD6A56 /* CloudDictationPipeline.swift */,
+				96AC237E1584C4938A621842 /* DashScopeLiveTranscribeSession.swift */,
 				98BAE6CE6346C7101F3C1BAC /* DictationHistory.swift */,
+				2D4A640051AC71191F5DF477 /* FailedDictationVault.swift */,
 				156C488B6FC5D1FF1DE9014D /* GeminiLiveTranscribeSession.swift */,
+				F12A7C84FFFF1D2B6747F02F /* KeyboardSessionLogic.swift */,
+				972D96E7FBCBDF9C93EB27A7 /* ModelPricingEstimator.swift */,
 				C36F96C596B3031EABD83C8C /* SharedKeychain.swift */,
 				CBDA325697B79249967D7ED8 /* VoketConfig.swift */,
 				40A5D51F61E58DCF353005E3 /* WAVEncoder.swift */,
@@ -140,6 +181,7 @@
 		849C07C33CDA3F1AAB98D483 /* Keyboard */ = {
 			isa = PBXGroup;
 			children = (
+				A5E9C6C82684D254B5E40E15 /* KeyboardComponents.swift */,
 				62E6F19BE18340036756DCF5 /* VoketKeyboardViewController.swift */,
 				A923DEB78992B21607AF23C4 /* WaveformBarsView.swift */,
 				DA2E751E0DB5370153C5A441 /* WebAudioCapture.swift */,
@@ -305,10 +347,15 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C7C9C062432D58FEE16C17EA /* BundleEntitlements.swift in Sources */,
 				1906F5C2936A1C13BB42DA9F /* CloudDictationClient.swift in Sources */,
 				013094E459BE687692422382 /* CloudDictationPipeline.swift in Sources */,
+				8219D519536ED9FA67F72691 /* DashScopeLiveTranscribeSession.swift in Sources */,
 				453B117CAF60445F113544A0 /* DictationHistory.swift in Sources */,
+				6C4FFC8105268E386BEA21AD /* FailedDictationVault.swift in Sources */,
 				D173F74C7542ADA7AD10FB88 /* GeminiLiveTranscribeSession.swift in Sources */,
+				4F8FAB75230DF1B7F61CB9DD /* KeyboardSessionLogic.swift in Sources */,
+				2B3A8A7F59044B05A5B3921C /* ModelPricingEstimator.swift in Sources */,
 				789E9DED34CCE39281113A00 /* SharedKeychain.swift in Sources */,
 				0B5CDA5C4AC2A0A91F0F1E85 /* VoketConfig.swift in Sources */,
 				85C2923A84AF93AEF55D055F /* VoketTests.swift in Sources */,
@@ -320,10 +367,16 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B81A844DABCAD752BADAEEC9 /* BundleEntitlements.swift in Sources */,
 				1B24B75B92B8F9F0E2EB7E24 /* CloudDictationClient.swift in Sources */,
 				2F76A43554641ECA8B64DE20 /* CloudDictationPipeline.swift in Sources */,
+				B44A9494CD626F9092BE044F /* DashScopeLiveTranscribeSession.swift in Sources */,
 				A587F2D89872481AD4AEA6FA /* DictationHistory.swift in Sources */,
+				A9633474D80B29EA6607BC1C /* FailedDictationVault.swift in Sources */,
 				472BE7112D0409DA3E05BAFE /* GeminiLiveTranscribeSession.swift in Sources */,
+				CAB7558C1F2B3AF98625B5FF /* KeyboardComponents.swift in Sources */,
+				A8255D51171F51407618461F /* KeyboardSessionLogic.swift in Sources */,
+				86767678564508F9B012FEBD /* ModelPricingEstimator.swift in Sources */,
 				3CF04A1E532D1BF1D8EEA67F /* SharedKeychain.swift in Sources */,
 				6B0EF15F70D0721CA26BB07E /* VoketConfig.swift in Sources */,
 				B0433D50416165EDC47A49F5 /* VoketKeyboardViewController.swift in Sources */,
@@ -337,10 +390,15 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				9A886CA347314F9724CF834D /* BundleEntitlements.swift in Sources */,
 				E86B105E7E3282100EDAC551 /* CloudDictationClient.swift in Sources */,
 				085C7384AF215BF0A8D93073 /* CloudDictationPipeline.swift in Sources */,
+				A4DBE1841AB7DE49BBF7A882 /* DashScopeLiveTranscribeSession.swift in Sources */,
 				2DAC925D626E44A8A82A0206 /* DictationHistory.swift in Sources */,
+				B65D09A18F721E7E28CE0CCC /* FailedDictationVault.swift in Sources */,
 				33185B0865BF6119A794F87A /* GeminiLiveTranscribeSession.swift in Sources */,
+				C8904D6A0FC71A1BC40E8B92 /* KeyboardSessionLogic.swift in Sources */,
+				57AE95A88389C0F68469E47E /* ModelPricingEstimator.swift in Sources */,
 				97E8492415919D26F81143EB /* SharedKeychain.swift in Sources */,
 				2C2416D8EF6F2B97F5A8A7EF /* VoketConfig.swift in Sources */,
 				4D479EDC09B257240B10B0D0 /* VoketTests.swift in Sources */,
@@ -352,13 +410,21 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				1E349CA2BE732F9A34DFFEEE /* BundleEntitlements.swift in Sources */,
 				F2ABD114C8BA2C6D0D95FF7B /* CloudDictationClient.swift in Sources */,
 				C53FB06CDB10D22D09376544 /* CloudDictationPipeline.swift in Sources */,
+				1F0AFFBE5C20F2CE746ABA5D /* DashScopeLiveTranscribeSession.swift in Sources */,
 				265B972672C2C0D185B4C9DA /* DictationHistory.swift in Sources */,
+				80C49BF8F1D89B11D7ED3FE1 /* FailedDictationVault.swift in Sources */,
 				DFC0C5218790168A90A89B67 /* GeminiLiveTranscribeSession.swift in Sources */,
+				CEA11E046784A331DE54429F /* HistoryDetailView.swift in Sources */,
+				318F1B73D323BA06A6771796 /* KeyboardSessionLogic.swift in Sources */,
+				C3C093F997BEED82A2AA6926 /* ModelPricingEstimator.swift in Sources */,
+				21CBB22E7A38B1AF14AEF6CF /* PromptAndVocabularyView.swift in Sources */,
 				F1CEAAF54BC7F94FA6D5E26C /* SettingsView.swift in Sources */,
 				A8197FBC6B04BC424FAB7EC0 /* SharedKeychain.swift in Sources */,
 				EA157AE1B89CE57CA20AB68A /* VoketApp.swift in Sources */,
+				FF8D158622FAF535F8F04381 /* VoketBrandMarkView.swift in Sources */,
 				06CBA74D79AA33C8D7AF620B /* VoketConfig.swift in Sources */,
 				31FECC4B00D8F596C36EBC32 /* WAVEncoder.swift in Sources */,
 			);
@@ -411,7 +477,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 3;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -426,7 +492,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				MARKETING_VERSION = 1.0.1;
+				MARKETING_VERSION = 1.1.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -547,7 +613,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 3;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -568,7 +634,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
-				MARKETING_VERSION = 1.0.1;
+				MARKETING_VERSION = 1.1.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;

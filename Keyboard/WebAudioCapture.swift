@@ -7,8 +7,8 @@ import WebKit
 /// 1. Uses a real-time `AudioWorkletNode` (128-frame quantum = ~2.67 ms at 48 kHz) loaded via inline Blob URL
 ///    with anti-aliased low-pass decimation to 16 kHz Int16 PCM and zero-copy `Transferable` ArrayBuffer IPC
 ///    (automatically falls back to `ScriptProcessor(512)` if AudioWorklet is unavailable).
-/// 2. Implements a 170 ms post-roll + `flushAndStop()` tail draining so lifting your finger right after the
-///    last word never truncates the final syllable, and supports lazy `WKWebView` release on memory warnings.
+/// 2. Reuses a warm `AudioContext` + pre-registered `AudioWorklet` module across recordings (saving 50-100 ms
+///    on subsequent taps) and uses RMS-adaptive post-roll (0 ms when already silent, 120 ms when lifting mid-word).
 @MainActor
 final class WebAudioCapture: NSObject {
     enum EndReason: Equatable {
@@ -104,7 +104,7 @@ final class WebAudioCapture: NSObject {
         }
     }
 
-    /// Holds capture briefly (~170 ms post-roll) then drains remaining AudioWorklet frames before closing the stream.
+    /// Uses RMS-adaptive post-roll (0 ms when already quiet, 120 ms mid-speech) then drains remaining AudioWorklet frames.
     func stop(immediate: Bool = false) {
         guard isCapturing else { return }
         if immediate {
@@ -116,7 +116,7 @@ final class WebAudioCapture: NSObject {
         isStopping = true
         webView?.evaluateJavaScript("flushAndStopCapture(); 0")
         stopFallbackTimer?.invalidate()
-        stopFallbackTimer = Timer.scheduledTimer(withTimeInterval: 0.28, repeats: false) { [weak self] _ in
+        stopFallbackTimer = Timer.scheduledTimer(withTimeInterval: 0.22, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 self?.finish(reason: .stoppedByUser)
             }
@@ -278,12 +278,61 @@ final class WebAudioCapture: NSObject {
     window.stopCaptureImmediate = () => stopImmediateFn();
     window.flushAndStopCapture = () => flushAndStopFn();
 
+    // Reuse warm AudioContext + compiled AudioWorklet module across sessions to shave 50-100 ms off startup
+    let sharedContext = null;
+    let sharedSink = null;
+    let workletLoaded = false;
+
+    async function ensureWarmAudioContext() {
+      if (sharedContext && sharedContext.state !== 'closed') {
+        if (sharedContext.state === 'suspended') {
+          await sharedContext.resume();
+        }
+        return sharedContext;
+      }
+      workletLoaded = false;
+      sharedContext = new AudioContext({ latencyHint: 'interactive' });
+      await sharedContext.resume();
+      sharedSink = sharedContext.createGain();
+      sharedSink.gain.value = 0;
+      sharedSink.connect(sharedContext.destination);
+      if (sharedContext.audioWorklet && window.Blob && window.URL) {
+        try {
+          const blob = new Blob([workletSource], { type: 'application/javascript' });
+          const url = URL.createObjectURL(blob);
+          await sharedContext.audioWorklet.addModule(url);
+          URL.revokeObjectURL(url);
+          workletLoaded = true;
+        } catch (_) {
+          workletLoaded = false;
+        }
+      }
+      return sharedContext;
+    }
+
+    function resetSharedAudioContext() {
+      const ctx = sharedContext;
+      sharedContext = null;
+      sharedSink = null;
+      workletLoaded = false;
+      if (ctx && ctx.state !== 'closed') {
+        ctx.close().catch(() => {});
+      }
+    }
+
     window.startCapture = async () => {
-      let stopping = false, stream, context, source, workletNode, processor, sink, watchdog;
+      let stopping = false, stream, context, source, workletNode, processor, watchdog;
+      let postRollTimer = null;
+      let recentRMSWindow = [0, 0, 0];
+      let recentRMSCursor = 0;
+      const pushRMS = v => {
+        recentRMSWindow[recentRMSCursor] = v;
+        recentRMSCursor = (recentRMSCursor + 1) % recentRMSWindow.length;
+      };
+      const peakRecentRMS = () => Math.max(recentRMSWindow[0], recentRMSWindow[1], recentRMSWindow[2]);
       const audioSession = navigator.audioSession;
       const previousType = audioSession?.type ?? 'auto';
-      let postRollTimer = null;
-      const cleanup = () => {
+      const cleanup = (dropContext = false) => {
         if (stopping) return;
         stopping = true;
         clearTimeout(postRollTimer);
@@ -291,13 +340,17 @@ final class WebAudioCapture: NSObject {
         if (workletNode) { workletNode.port.onmessage = null; workletNode.disconnect(); }
         if (processor) { processor.onaudioprocess = null; processor.disconnect(); }
         source?.disconnect();
-        sink?.disconnect();
         stream?.getTracks().forEach(track => track.stop());
-        context?.close().catch(() => {});
+        if (dropContext) {
+          resetSharedAudioContext();
+        } else if (context && context.state === 'running') {
+          context.onstatechange = null;
+          context.suspend().catch(() => {});
+        }
         try { if (audioSession) audioSession.type = previousType; } catch (_) {}
       };
-      const interrupted = reason => { if (!stopping) { cleanup(); post({ type: 'interrupted', reason }); } };
-      stopImmediateFn = cleanup;
+      const interrupted = reason => { if (!stopping) { cleanup(true); post({ type: 'interrupted', reason }); } };
+      stopImmediateFn = () => cleanup(false);
       flushAndStopFn = () => {
         if (stopping) { post({ type: 'flushed' }); return; }
         const beginFlush = () => {
@@ -307,10 +360,10 @@ final class WebAudioCapture: NSObject {
             const finishFlush = () => {
               if (done) return;
               done = true;
-              cleanup();
+              cleanup(false);
               post({ type: 'flushed' });
             };
-            setTimeout(finishFlush, 65);
+            setTimeout(finishFlush, 55);
             try {
               workletNode.port.postMessage('flush');
             } catch (_) {
@@ -318,40 +371,43 @@ final class WebAudioCapture: NSObject {
             }
             workletNode._onFlushed = finishFlush;
           } else {
-            setTimeout(() => { cleanup(); post({ type: 'flushed' }); }, 35);
+            setTimeout(() => { cleanup(false); post({ type: 'flushed' }); }, 25);
           }
         };
-        // Keep mic open for a 170 ms post-roll so releasing right after the final syllable never clips trailing speech
-        postRollTimer = setTimeout(beginFlush, 170);
+        // RMS-adaptive post-roll: 0 ms if the last ~96 ms is already quiet, 120 ms only when releasing mid-speech
+        const postRollMs = peakRecentRMS() >= 0.014 ? 120 : 0;
+        if (postRollMs > 0) {
+          postRollTimer = setTimeout(beginFlush, postRollMs);
+        } else {
+          beginFlush();
+        }
       };
 
       try {
         try { if (audioSession) audioSession.type = 'play-and-record'; } catch (_) {}
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        });
+        const [mediaStream, warmCtx] = await Promise.all([
+          navigator.mediaDevices.getUserMedia({
+            audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          }),
+          ensureWarmAudioContext(),
+        ]);
+        stream = mediaStream;
+        context = warmCtx;
         if (stopping) { stream.getTracks().forEach(track => track.stop()); return; }
         const track = stream.getAudioTracks()[0];
         track.onended = () => interrupted('track-ended');
 
-        context = new AudioContext({ latencyHint: 'interactive' });
-        await context.resume();
         source = context.createMediaStreamSource(stream);
-        sink = context.createGain();
-        sink.gain.value = 0;
-        sink.connect(context.destination);
+        const sink = sharedSink;
 
         let usingWorklet = false;
-        if (context.audioWorklet && window.Blob && window.URL) {
+        if (workletLoaded) {
           try {
-            const blob = new Blob([workletSource], { type: 'application/javascript' });
-            const url = URL.createObjectURL(blob);
-            await context.audioWorklet.addModule(url);
-            URL.revokeObjectURL(url);
             workletNode = new AudioWorkletNode(context, 'voket-pcm');
             workletNode.port.onmessage = ev => {
               const msg = ev.data;
               if (msg.type === 'pcm') {
+                pushRMS(msg.rms || 0);
                 post({ type: 'audio', data: encode(new Uint8Array(msg.buffer)), rms: msg.rms });
               } else if (msg.type === 'flushed' && workletNode._onFlushed) {
                 workletNode._onFlushed();
@@ -384,13 +440,15 @@ final class WebAudioCapture: NSObject {
               }
             }
             if (written > 0) {
+              const rmsVal = Math.sqrt(energy / input.length);
+              pushRMS(rmsVal);
               const view = new Uint8Array(output.buffer, 0, written * 2);
-              post({ type: 'audio', data: encode(view), rms: Math.sqrt(energy / input.length) });
+              post({ type: 'audio', data: encode(view), rms: rmsVal });
             }
           };
         }
 
-        context.onstatechange = () => { if (context.state !== 'running') interrupted('context-' + context.state); };
+        context.onstatechange = () => { if (!stopping && context.state !== 'running') interrupted('context-' + context.state); };
         if (audioSession) audioSession.onstatechange = () => { if (audioSession.state === 'interrupted') interrupted('audio-session-interrupted'); };
         lastHeartbeat = performance.now();
         watchdog = setInterval(() => { if (performance.now() - lastHeartbeat > 3000) interrupted('native-heartbeat-expired'); }, 500);
@@ -398,7 +456,7 @@ final class WebAudioCapture: NSObject {
         post({ type: 'started', sampleRate: context.sampleRate, worklet: usingWorklet });
       } catch (error) {
         if (stopping) return;
-        cleanup();
+        cleanup(true);
         post({ type: 'failed', reason: error.name + ': ' + error.message });
       }
     };

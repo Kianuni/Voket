@@ -1,5 +1,6 @@
 import AudioToolbox
 import Foundation
+import os
 import XCTest
 
 final class VoketTests: XCTestCase {
@@ -803,6 +804,227 @@ final class VoketTests: XCTestCase {
         // After 15 minutes TTL, peekValidMeta returns nil and purges files from disk
         XCTAssertNil(reloadedVault.peekValidMeta(now: t0.addingTimeInterval(901)))
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempDir.appendingPathComponent("last_failed.pcm").path))
+    }
+
+    // MARK: - Keyboard State Logic, DashScope Event Deduplication & Latency Budget
+
+    func testKeyboardSessionLogicUndoReconstructionGuardAndPrewarm() {
+        // 1. Undo action decrementing & cleared-text reconstruction in reading order
+        let inserted = KeyboardUndoAction.deleteInserted(count: 3)
+        XCTAssertEqual(inserted.decrementingAfterSingleBackspace(), .deleteInserted(count: 2))
+        XCTAssertNil(KeyboardUndoAction.deleteInserted(count: 1).decrementingAfterSingleBackspace())
+        XCTAssertNil(KeyboardUndoAction.restoreCleared(text: "abc").decrementingAfterSingleBackspace())
+
+        // User had "明天下午两点见", held backspace (deleted "见", then "点"), then 1.0s clear-all deleted "下午两" then "明天"
+        let reconstructed = KeyboardUndoAction.reconstructClearedText(
+            remainingChunks: ["下午两", "明天"],
+            deletedPieces: ["见", "点"]
+        )
+        XCTAssertEqual(reconstructed, "明天下午两点见")
+
+        // 2. Anti-misinsertion target safety policy
+        let token = UUID()
+        let otherToken = UUID()
+        XCTAssertTrue(
+            InsertionSafetyPolicy.canInsert(
+                hasWindow: true,
+                activeToken: token,
+                expectedToken: token,
+                isSecureTextEntry: false,
+                expectedKeyboardTypeRawValue: 0,
+                currentKeyboardTypeRawValue: 0
+            )
+        )
+        XCTAssertFalse(
+            InsertionSafetyPolicy.canInsert(
+                hasWindow: false,
+                activeToken: token,
+                expectedToken: token,
+                isSecureTextEntry: false,
+                expectedKeyboardTypeRawValue: 0,
+                currentKeyboardTypeRawValue: 0
+            )
+        )
+        XCTAssertFalse(
+            InsertionSafetyPolicy.canInsert(
+                hasWindow: true,
+                activeToken: otherToken,
+                expectedToken: token,
+                isSecureTextEntry: false,
+                expectedKeyboardTypeRawValue: 0,
+                currentKeyboardTypeRawValue: 0
+            )
+        )
+        XCTAssertFalse(
+            InsertionSafetyPolicy.canInsert(
+                hasWindow: true,
+                activeToken: token,
+                expectedToken: token,
+                isSecureTextEntry: true,
+                expectedKeyboardTypeRawValue: 0,
+                currentKeyboardTypeRawValue: 0
+            )
+        )
+        XCTAssertFalse(
+            InsertionSafetyPolicy.canInsert(
+                hasWindow: true,
+                activeToken: token,
+                expectedToken: token,
+                isSecureTextEntry: false,
+                expectedKeyboardTypeRawValue: 0,
+                currentKeyboardTypeRawValue: 7 // e.g. switched from default text to email/URL field
+            )
+        )
+
+        // 3. Standby WebSocket prewarm fingerprinting & provider-specific reuse rules
+        var geminiSettings = VoketSettings.defaultSettings()
+        geminiSettings.applyPreset(.geminiLiveStream)
+        geminiSettings.customVocabularyText = "Voket, SwiftPM"
+        let fp1 = StandbyPrewarmPolicy.fingerprint(for: geminiSettings, apiKey: "AIzaSy-test-123456")
+        let fp2 = StandbyPrewarmPolicy.fingerprint(for: geminiSettings, apiKey: "AIzaSy-test-123456")
+        XCTAssertEqual(fp1, fp2)
+
+        geminiSettings.customVocabularyText = "Voket, XcodeGen"
+        let fpChanged = StandbyPrewarmPolicy.fingerprint(for: geminiSettings, apiKey: "AIzaSy-test-123456")
+        XCTAssertNotEqual(fp1, fpChanged)
+
+        // Gemini rejects standby reuse when Speak-to-Edit has selected text (setup binds `sourceText`)
+        XCTAssertFalse(
+            StandbyPrewarmPolicy.canReuseStandby(
+                provider: .gemini,
+                selectedSourceText: "明天十点",
+                standbyFingerprint: fp1,
+                currentFingerprint: fp1,
+                isSessionUsable: true,
+                ageSeconds: 10,
+                maxAgeSeconds: 75
+            )
+        )
+        // DashScope reuses warm standby socket even during Speak-to-Edit
+        XCTAssertTrue(
+            StandbyPrewarmPolicy.canReuseStandby(
+                provider: .dashscope,
+                selectedSourceText: "明天十点",
+                standbyFingerprint: fp1,
+                currentFingerprint: fp1,
+                isSessionUsable: true,
+                ageSeconds: 10,
+                maxAgeSeconds: 75
+            )
+        )
+        // Expired standby sockets are rejected
+        XCTAssertFalse(
+            StandbyPrewarmPolicy.canReuseStandby(
+                provider: .dashscope,
+                selectedSourceText: nil,
+                standbyFingerprint: fp1,
+                currentFingerprint: fp1,
+                isSessionUsable: true,
+                ageSeconds: 75.1,
+                maxAgeSeconds: 75
+            )
+        )
+    }
+
+    func testDashScopeSentenceIDEventReplayDeduplication() {
+        let live = DashScopeLiveTranscribeSession()
+        let recorder = ThreadSafeTranscriptRecorder()
+        live.onDisplayTextChanged = { text, isFinal in
+            recorder.record(text: text, isFinal: isFinal)
+        }
+
+        func feed(_ json: String) {
+            live.handleIncomingData(Data(json.utf8))
+        }
+
+        // Heartbeat is ignored cleanly
+        feed(#"{"header":{"event":"result-generated"},"payload":{"output":{"sentence":{"heartbeat":true}}}}"#)
+        XCTAssertTrue(recorder.snapshot().isEmpty)
+
+        // Sentence 1 interim -> committed final
+        feed(#"{"header":{"event":"result-generated"},"payload":{"output":{"sentence":{"sentence_id":1,"text":"Hello","stash":{"text":" wor"},"sentence_end":false}}}}"#)
+        feed(#"{"header":{"event":"result-generated"},"payload":{"output":{"sentence":{"sentence_id":1,"text":"Hello","sentence_end":true}}}}"#)
+
+        // Late out-of-order non-final packet for already-committed sentence_id 1 MUST be dropped
+        feed(#"{"header":{"event":"result-generated"},"payload":{"output":{"sentence":{"sentence_id":1,"text":"Hel","sentence_end":false}}}}"#)
+
+        // Sentence 2 committed with ASCII word-boundary spacing
+        feed(#"{"header":{"event":"result-generated"},"payload":{"output":{"sentence":{"sentence_id":2,"text":"world","sentence_end":true}}}}"#)
+
+        // Duplicate sentence_end for sentence_id 2 updates in place without duplicating text
+        feed(#"{"header":{"event":"result-generated"},"payload":{"output":{"sentence":{"sentence_id":2,"text":"world!","sentence_end":true}}}}"#)
+
+        let events = recorder.snapshot()
+        XCTAssertEqual(events.count, 4)
+        XCTAssertEqual(events[0].text, "Hello wor")
+        XCTAssertFalse(events[0].isFinal)
+        XCTAssertEqual(events[1].text, "Hello")
+        XCTAssertTrue(events[1].isFinal)
+        XCTAssertEqual(events[2].text, "Hello world")
+        XCTAssertEqual(events[3].text, "Hello world!")
+        XCTAssertEqual(live.currentTranscriptForTesting, "Hello world!")
+    }
+
+    func testPipelineLazySingleFormatSelectionAndM4ALatencyBudget() {
+        var s = VoketSettings.defaultSettings()
+
+        s.applyPreset(.dashscopeBeijing)
+        XCTAssertTrue(CloudDictationPipeline.prefersWAVOnly(for: s))
+
+        s.applyPreset(.dashscopeLiveStream)
+        XCTAssertTrue(CloudDictationPipeline.prefersWAVOnly(for: s))
+
+        s.applyPreset(.openAI)
+        XCTAssertFalse(CloudDictationPipeline.prefersWAVOnly(for: s))
+        s.pipelineMode = .directMultimodal
+        XCTAssertTrue(CloudDictationPipeline.prefersWAVOnly(for: s))
+
+        s.applyPreset(.geminiDirect)
+        XCTAssertFalse(CloudDictationPipeline.prefersWAVOnly(for: s))
+
+        s.applyPreset(.groqFast)
+        XCTAssertFalse(CloudDictationPipeline.prefersWAVOnly(for: s))
+
+        s.applyPreset(.siliconFlowSenseVoice)
+        XCTAssertFalse(CloudDictationPipeline.prefersWAVOnly(for: s))
+
+        // Verify hardware AAC M4A encoding latency budget for 2s 16kHz mono PCM stays fast (< 100 ms even on CI runners)
+        let sampleCount = 32_000
+        var pcm = Data(count: sampleCount * 2)
+        pcm.withUnsafeMutableBytes { raw in
+            let samples = raw.bindMemory(to: Int16.self)
+            for i in 0..<sampleCount {
+                samples[i] = Int16(sin(2.0 * .pi * 440.0 * Double(i) / 16_000.0) * 10_000.0).littleEndian
+            }
+        }
+        // Warm up AudioToolbox encoder path once, then measure steady-state dictation latency
+        _ = WAVEncoder.encodeCompactUploadPayload(pcmData: pcm, allowAAC: true)
+        let start = ContinuousClock.now
+        let encoded = WAVEncoder.encodeCompactUploadPayload(pcmData: pcm, allowAAC: true)
+        let elapsed = start.duration(to: .now)
+        let ms = Double(elapsed.components.seconds) * 1000.0 + Double(elapsed.components.attoseconds) / 1e15
+
+        XCTAssertEqual(encoded.fileExtension, "m4a")
+        XCTAssertLessThan(ms, 100.0, "Hardware M4A encode took \(ms) ms, exceeding 100 ms latency budget")
+    }
+}
+
+private final class ThreadSafeTranscriptRecorder: Sendable {
+    struct Entry: Equatable, Sendable {
+        let text: String
+        let isFinal: Bool
+    }
+
+    private let entries = OSAllocatedUnfairLock(initialState: [Entry]())
+
+    func record(text: String, isFinal: Bool) {
+        entries.withLock {
+            $0.append(Entry(text: text, isFinal: isFinal))
+        }
+    }
+
+    func snapshot() -> [Entry] {
+        entries.withLock { $0 }
     }
 }
 

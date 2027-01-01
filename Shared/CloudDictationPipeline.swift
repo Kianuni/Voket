@@ -31,6 +31,22 @@ public struct CloudDictationPipeline: Sendable {
         }
     }
 
+    /// Pre-warms the cleanup LLM HTTP/2 TLS connection pool in parallel during DashScope Speak-to-Edit streaming.
+    public func prewarmCleanupEndpoint(settings: VoketSettings) {
+        client.prewarmConnection(baseURL: settings.effectiveCleanupBaseURL)
+    }
+
+    /// Selects the single audio format required by the active provider/mode to avoid wasted AAC or WAV allocations.
+    static func prefersWAVOnly(for settings: VoketSettings) -> Bool {
+        if settings.asrProvider == .dashscope {
+            return true
+        }
+        if settings.asrProvider == .openAICompatible && settings.pipelineMode == .directMultimodal {
+            return true
+        }
+        return false
+    }
+
     public func process(
         pcmData: Data,
         settings: VoketSettings,
@@ -45,9 +61,17 @@ public struct CloudDictationPipeline: Sendable {
         }
 
         let trimmed = WAVEncoder.trimmedPCM(pcmData)
-        // Compress to ~28 kbps M4A (~9x smaller than WAV) in < 4 ms for fast upload; keep WAV ready only if OpenAI Chat input_audio needs it.
-        let compactAudio = WAVEncoder.encodeCompactUploadPayload(pcmData: trimmed, allowAAC: true)
-        let wavFallback = compactAudio.fileExtension == "wav" ? compactAudio.data : WAVEncoder.encodeWAV(pcmData: trimmed)
+        // Encode ONLY the single wire format actually consumed by the target provider (zero wasted disk/RAM work).
+        let compactAudio: EncodedAudioPayload
+        let wavFallback: Data
+        if Self.prefersWAVOnly(for: settings) {
+            let wav = WAVEncoder.encodeWAV(pcmData: trimmed)
+            compactAudio = EncodedAudioPayload(data: wav, mimeType: "audio/wav", fileExtension: "wav", openAIInputAudioFormat: "wav")
+            wavFallback = wav
+        } else {
+            compactAudio = WAVEncoder.encodeCompactUploadPayload(pcmData: trimmed, allowAAC: true)
+            wavFallback = compactAudio.fileExtension == "wav" ? compactAudio.data : Data()
+        }
 
         let parsedVocab = settings.parsedVocabularyDetail
         let vocabulary = parsedVocab.asrTerms

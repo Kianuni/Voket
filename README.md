@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Kianuni/Voket/releases/download/v1.0.1/Voket-v1.0.1-unsigned.ipa"><img src="docs/download-ipa-en.svg" width="268" height="46" alt="Download Voket 1.0.1 IPA"></a><br>
+  <a href="https://github.com/Kianuni/Voket/releases/download/v1.1.0/Voket-v1.1.0-unsigned.ipa"><img src="docs/download-ipa-en.svg" width="268" height="46" alt="Download Voket 1.1.0 IPA"></a><br>
   <sub>iOS 18+ · iPhone · Unsigned arm64 IPA for self-signing · <a href="#get-started">Install guide</a></sub>
 </p>
 
@@ -28,7 +28,7 @@ Voket is an open-source iOS keyboard extension that captures microphone audio di
 
 ### Option 1: Self-sign the release IPA
 
-1. Download `Voket-v1.0.1-unsigned.ipa` from [Releases](https://github.com/Kianuni/Voket/releases/tag/v1.0.1).
+1. Download `Voket-v1.1.0-unsigned.ipa` from [Releases](https://github.com/Kianuni/Voket/releases/tag/v1.1.0).
 2. Re-sign and install with a certificate or tool that supports App Groups (for example a personal Apple Developer certificate, paid sideload certificate via Feather / ESign / Sideloadly, or TrollStore). Standard free 7-day Apple ID profiles strip App Groups on iOS, which prevents the host app and keyboard extension from sharing settings.
 3. Voket reads the live App Group and Keychain Access Group from `embedded.mobileprovision` at runtime, so changing the Bundle ID or Team ID during signing works without editing `Info.plist`.
 
@@ -45,7 +45,7 @@ Voket is an open-source iOS keyboard extension that captures microphone audio di
 
 ## Features
 
-- **In-Keyboard Capture**: Streams 16 kHz PCM from `AudioWorklet` inside the keyboard extension without switching back to the host app. Supports both tap-to-toggle and press-and-hold.
+- **In-Keyboard Capture**: Streams 16 kHz PCM from a reusable warm `AudioWorklet` inside the keyboard extension with RMS-adaptive post-roll (0 ms when lifting in silence, 120 ms mid-speech), supporting both tap-to-toggle and press-and-hold without switching back to the host app.
 - **Three Pipelines**: Switch between Real-Time Streaming WebSocket (pre-warmed on open), Two-Stage (ASR + LLM cleanup), and Direct Multimodal right from the keyboard top bar.
 - **Speak-to-Edit**: Select existing text in any input field and speak an edit command to rewrite it in place.
 - **Compact 134 pt Voice Bar**: Half the height of a standard keyboard with zero wasted dead space. Top row morphs in place between branding/status/mode controls and a frosted live preview strip; bottom dock puts Undo, Space/Retry, voice capsule, two-stage long-press Backspace (0.36 s character repeat, 1.0 s clear-all before cursor with Undo recovery), and Return within one-handed reach. Respects iOS Reduce Motion.

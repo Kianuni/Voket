@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Kianuni/Voket/releases/download/v1.0.1/Voket-v1.0.1-unsigned.ipa"><img src="docs/download-ipa-zh.svg" width="268" height="46" alt="下载 Voket 1.0.1 自签名 IPA"></a><br>
+  <a href="https://github.com/Kianuni/Voket/releases/download/v1.1.0/Voket-v1.1.0-unsigned.ipa"><img src="docs/download-ipa-zh.svg" width="268" height="46" alt="下载 Voket 1.1.0 自签名 IPA"></a><br>
   <sub>iOS 18+ · iPhone · 无签名 arm64 IPA 供自签名安装 · <a href="#快速开始">安装说明</a></sub>
 </p>
 
@@ -28,7 +28,7 @@ Voket 是一个面向个人 iPhone 的开源语音输入法，在 iOS 键盘扩�
 
 ### 方式一：下载无签名 IPA 自签名安装
 
-1. 前往 [Releases](https://github.com/Kianuni/Voket/releases/tag/v1.0.1) 下载 `Voket-v1.0.1-unsigned.ipa`。
+1. 前往 [Releases](https://github.com/Kianuni/Voket/releases/tag/v1.1.0) 下载 `Voket-v1.1.0-unsigned.ipa`。
 2. 使用支持 App Group 权限的证书或工具重签安装（如个人 Apple 开发者证书、付费自签证书配合 Feather / ESign / Sideloadly，或 TrollStore）。注意 7 天免费 Apple ID 会被 iOS 剥离 App Group，导致宿主 App 与键盘扩展无法共享配置。
 3. Voket 运行时会自动从 `embedded.mobileprovision` 读取当前签名的 App Group 与 Keychain 组，重签修改 Bundle ID 或 Team ID 后无需手改 `Info.plist`。
 
@@ -45,7 +45,7 @@ Voket 是一个面向个人 iPhone 的开源语音输入法，在 iOS 键盘扩�
 
 ## 核心能力
 
-- **键盘内免跳转收音**：在键盘扩展内直接流式采集 16 kHz PCM，支持轻点开关与按住说话。
+- **键盘内免跳转收音**：在键盘扩展内通过常驻热复用的 `AudioWorklet` 直接流式采集 16 kHz PCM，支持按尾音能量自适应收尾（静音松手 0 ms 直发、语中松手保留 120 ms 尾音），支持轻点开关与按住说话。
 - **三模式即时切换**：键盘顶栏一键切换实时流式 WebSocket（唤起预热）、两段式（转写 + 大模型整理）与单次直出。
 - **选中文字开口改字**：在任意输入框选中文字后直接说出修改指令，原地替换为改写结果。
 - **134 pt 超矮双排语音条**：高度约为传统键盘的一半，零多余留白。上排在品牌状态/模式切换与毛玻璃实时预览条之间原地变形；下排单手覆盖撤销、空格/重试、语音胶囊、两段式长按退格（0.36 秒逐字连删，1.0 秒清空光标前内容并支持撤销恢复）与回车，支持右上角收起键、空白处下滑收起及系统「减弱动态效果」。
