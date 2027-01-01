@@ -21,10 +21,11 @@ struct SettingsView: View {
                     unifiedEngineAndKeyCard(vm: $vm)
                     tryKeyboardCard(vm: $vm)
                     toolsAndSystemCard(vm: $vm)
+                    versionFooter
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 8)
-                .padding(.bottom, 32)
+                .padding(.bottom, 24)
             }
             .scrollDismissesKeyboard(.interactively)
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
@@ -766,5 +767,17 @@ struct SettingsView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 13)
         .contentShape(Rectangle())
+    }
+
+    private var versionFooter: some View {
+        let info = Bundle.main.infoDictionary
+        let shortVersion = info?["CFBundleShortVersionString"] as? String ?? ""
+        let buildNumber = info?["CFBundleVersion"] as? String ?? ""
+        let label = buildNumber.isEmpty ? "Voket \(shortVersion)" : "Voket \(shortVersion) (\(buildNumber))"
+        return Text(label)
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.tertiary)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.top, 2)
     }
 }
