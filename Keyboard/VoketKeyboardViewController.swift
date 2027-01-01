@@ -45,10 +45,17 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
     private var stopOnRelease = false
     private let holdThresholdSeconds: TimeInterval = 0.35
 
-    // Undo & backspace repeat
-    private var lastInsertedCharCount: Int = 0
+    private enum UndoAction {
+        case deleteInserted(count: Int)
+        case restoreCleared(text: String)
+    }
+
+    // Undo & two-stage backspace (0.36s char repeat -> 1.0s clear all before cursor with undo recovery)
+    private var lastUndoAction: UndoAction?
     private var backspaceDelayTimer: Timer?
     private var backspaceRepeatTimer: Timer?
+    private var backspaceClearAllTimer: Timer?
+    private var backspaceDeletedPieces: [String] = []
 
     // Haptics
     private let impactLight = UIImpactFeedbackGenerator(style: .light)
@@ -747,7 +754,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         }
 
         textDocumentProxy.insertText(insertion)
-        lastInsertedCharCount = insertion.count
+        lastUndoAction = .deleteInserted(count: insertion.count)
         notificationHaptic.notificationOccurred(.success)
 
         let totalSec = Double(outcome.totalMs) / 1000.0
@@ -861,7 +868,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                     if finalText.isEmpty {
                         if wasEdit {
                             self.textDocumentProxy.deleteBackward()
-                            self.lastInsertedCharCount = 0
+                            self.lastUndoAction = nil
                             self.notificationHaptic.notificationOccurred(.success)
                             self.updateUI(statusMessage: "已清除选中文本", isError: false, animated: true)
                         } else {
@@ -869,7 +876,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                         }
                     } else {
                         self.textDocumentProxy.insertText(finalText)
-                        self.lastInsertedCharCount = finalText.count
+                        self.lastUndoAction = .deleteInserted(count: finalText.count)
                         self.notificationHaptic.notificationOccurred(.success)
                         let waitSec = Double(totalMs) / 1000.0
                         let tokSuffix = totalUsage.map { $0.totalTokens > 0 ? " · \($0.totalTokens) tok" : "" } ?? ""
@@ -957,19 +964,26 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
     // MARK: - Bottom Dock Actions
 
     @objc private func undoTapped() {
-        guard lastInsertedCharCount > 0 else { return }
+        guard let action = lastUndoAction else { return }
         impactLight.impactOccurred()
-        for _ in 0..<lastInsertedCharCount {
-            textDocumentProxy.deleteBackward()
+        switch action {
+        case .deleteInserted(let count):
+            for _ in 0..<count {
+                textDocumentProxy.deleteBackward()
+            }
+            lastUndoAction = nil
+            updateUI(statusMessage: "已撤销", animated: false)
+        case .restoreCleared(let text):
+            textDocumentProxy.insertText(text)
+            lastUndoAction = nil
+            updateUI(statusMessage: "已恢复", animated: false)
         }
-        lastInsertedCharCount = 0
-        updateUI(statusMessage: "已撤销", animated: false)
     }
 
     @objc private func returnButtonTapped() {
         impactLight.impactOccurred()
         textDocumentProxy.insertText("\n")
-        lastInsertedCharCount = 0
+        lastUndoAction = nil
         updateUtilityButtons()
     }
 
@@ -1021,27 +1035,55 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         }
         impactLight.impactOccurred()
         textDocumentProxy.insertText(" ")
-        lastInsertedCharCount = 0
+        lastUndoAction = nil
         updateUtilityButtons()
     }
 
     @objc private func backspaceTouchDown() {
-        impactLight.impactOccurred()
-        textDocumentProxy.deleteBackward()
-        if lastInsertedCharCount > 0 {
-            lastInsertedCharCount -= 1
-            updateUtilityButtons()
-        }
         stopBackspaceTimers()
+        backspaceDeletedPieces.removeAll(keepingCapacity: true)
+
+        guard textDocumentProxy.hasText else {
+            return
+        }
+
+        impactLight.impactOccurred()
+        deleteSingleBackwardAndTrack()
+
         backspaceDelayTimer = Timer.scheduledTimer(withTimeInterval: 0.36, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 self?.startBackspaceRepeat()
+            }
+        }
+        backspaceClearAllTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                self?.clearAllTextBeforeCursor()
             }
         }
     }
 
     @objc private func backspaceTouchUp() {
         stopBackspaceTimers()
+        backspaceDeletedPieces.removeAll(keepingCapacity: false)
+    }
+
+    private func deleteSingleBackwardAndTrack() {
+        if let selected = textDocumentProxy.selectedText, !selected.isEmpty {
+            backspaceDeletedPieces.append(selected)
+        } else if let before = textDocumentProxy.documentContextBeforeInput, let lastChar = before.last {
+            backspaceDeletedPieces.append(String(lastChar))
+        }
+        textDocumentProxy.deleteBackward()
+        switch lastUndoAction {
+        case .deleteInserted(let count) where count > 1:
+            lastUndoAction = .deleteInserted(count: count - 1)
+            updateUtilityButtons()
+        case .deleteInserted, .restoreCleared:
+            lastUndoAction = nil
+            updateUtilityButtons()
+        case nil:
+            break
+        }
     }
 
     private func startBackspaceRepeat() {
@@ -1049,13 +1091,60 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         backspaceRepeatTimer = Timer.scheduledTimer(withTimeInterval: 0.075, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                self.textDocumentProxy.deleteBackward()
-                if self.lastInsertedCharCount > 0 {
-                    self.lastInsertedCharCount -= 1
-                    self.updateUtilityButtons()
+                guard self.textDocumentProxy.hasText else {
+                    self.stopBackspaceTimers()
+                    return
                 }
+                self.deleteSingleBackwardAndTrack()
             }
         }
+    }
+
+    private func clearAllTextBeforeCursor() {
+        stopBackspaceTimers()
+        guard state == .idle else {
+            backspaceDeletedPieces.removeAll(keepingCapacity: false)
+            return
+        }
+
+        var remainingChunks: [String] = []
+        var totalDeletedInLoop = 0
+        let maxTotalDeletes = 4_000
+
+        for _ in 0..<40 {
+            guard totalDeletedInLoop < maxTotalDeletes,
+                  let before = textDocumentProxy.documentContextBeforeInput,
+                  !before.isEmpty
+            else { break }
+
+            let deleteCount = min(before.count, maxTotalDeletes - totalDeletedInLoop)
+            if deleteCount == before.count {
+                remainingChunks.append(before)
+            } else {
+                remainingChunks.append(String(before.suffix(deleteCount)))
+            }
+            for _ in 0..<deleteCount {
+                textDocumentProxy.deleteBackward()
+            }
+            totalDeletedInLoop += deleteCount
+
+            // Stop immediately if the host text field did not shrink (prevents loops in custom web inputs)
+            if textDocumentProxy.documentContextBeforeInput == before {
+                break
+            }
+        }
+
+        // Reconstruct original text in reading order: [earlier chunks ... last chunk] + [chars deleted during 0–1.0s]
+        let earlierText = remainingChunks.reversed().joined()
+        let prefixDeleted = backspaceDeletedPieces.reversed().joined()
+        backspaceDeletedPieces.removeAll(keepingCapacity: false)
+
+        let fullCleared = earlierText + prefixDeleted
+        guard !fullCleared.isEmpty else { return }
+
+        impactMedium.impactOccurred()
+        lastUndoAction = .restoreCleared(text: fullCleared)
+        updateUI(statusMessage: "已清空 · 点撤销可恢复", isError: false, animated: true)
     }
 
     private func stopBackspaceTimers() {
@@ -1063,6 +1152,8 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         backspaceDelayTimer = nil
         backspaceRepeatTimer?.invalidate()
         backspaceRepeatTimer = nil
+        backspaceClearAllTimer?.invalidate()
+        backspaceClearAllTimer = nil
     }
 
     // MARK: - UI Construction (Restrained Gallery Space + Single-Horizon Ergonomic Bottom Dock)
@@ -1488,7 +1579,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             self.livePreviewDot.alpha = isCapturingVoice ? 1 : 0.35
 
             // Bottom dock transitions without jumping vertically
-            self.undoButton.alpha = isFocusedVoiceMode ? 0 : (self.lastInsertedCharCount > 0 ? 1.0 : 0.38)
+            self.undoButton.alpha = isFocusedVoiceMode ? 0 : (self.lastUndoAction != nil ? 1.0 : 0.38)
             self.spaceOrRetryButton.alpha = isFocusedVoiceMode ? 0 : 1
             self.backspaceButton.alpha = chromeAlpha
             self.returnButton.alpha = chromeAlpha
@@ -1517,7 +1608,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
 
     private func updateUtilityButtons() {
         let isIdle = (state == .idle)
-        undoButton.isEnabled = isIdle && lastInsertedCharCount > 0
+        undoButton.isEnabled = isIdle && lastUndoAction != nil
         if isIdle {
             undoButton.alpha = undoButton.isEnabled ? 1.0 : 0.38
         }
