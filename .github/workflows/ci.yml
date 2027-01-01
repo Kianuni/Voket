@@ -6,13 +6,29 @@ env:
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
   pull_request:
     branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test-and-build:
     name: Core Tests & Unsigned iOS Build
+    # Hard billing fuse: standard runners are 100% free & unlimited on public repos;
+    # immediately skip before provisioning any runner if this repo is ever made private.
+    if: github.event.repository.private == false
     runs-on: macos-15
+    timeout-minutes: 10
 
     steps:
       - name: Checkout repository
