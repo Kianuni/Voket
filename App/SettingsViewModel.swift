@@ -25,6 +25,7 @@ final class SettingsViewModel {
     var connectionResultIsError = false
 
     var history: [DictationHistoryEntry] = []
+    var historyTotals: CumulativeUsageTotals = .zero
 
     init(
         store: VoketConfigStore = .shared,
@@ -95,6 +96,7 @@ final class SettingsViewModel {
         syncLoadedKeys(provider: settings.asrProvider, baseURL: settings.asrBaseURL)
         micPermission = AVAudioApplication.shared.recordPermission
         history = historyStore.loadEntries()
+        historyTotals = historyStore.loadTotals()
     }
 
     func persistSettings() {

@@ -5,6 +5,7 @@ struct HistoryDetailView: View {
     @Binding var history: [DictationHistoryEntry]
     let historyStore: DictationHistoryStore
     @State private var totals: CumulativeUsageTotals = .zero
+    @State private var showClearConfirm = false
 
     var body: some View {
         let benchmark = LatencyBenchmarkSummary.summarize(entries: history)
@@ -93,14 +94,20 @@ struct HistoryDetailView: View {
             if !history.isEmpty || totals.recordCount > 0 {
                 Section {
                     Button("清空历史记录", role: .destructive) {
-                        historyStore.clear()
-                        history = []
-                        totals = .zero
+                        showClearConfirm = true
                     }
                 }
             }
         }
         .navigationTitle("历史与用量")
+        .confirmationDialog("清空所有历史记录与累计用量？", isPresented: $showClearConfirm, titleVisibility: .visible) {
+            Button("清空历史记录", role: .destructive) {
+                historyStore.clear()
+                history = []
+                totals = .zero
+            }
+            Button("取消", role: .cancel) {}
+        }
         .onAppear {
             refreshData()
         }

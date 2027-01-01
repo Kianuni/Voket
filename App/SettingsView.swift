@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 
 struct SettingsView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var vm = SettingsViewModel()
 
     var body: some View {
@@ -30,6 +31,11 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 vm.reloadFromStore()
+            }
+            .onChange(of: scenePhase) { _, newPhase in
+                if newPhase == .active {
+                    vm.reloadFromStore()
+                }
             }
             .onChange(of: vm.settings) { _, _ in
                 vm.persistSettings()
@@ -648,11 +654,20 @@ struct SettingsView: View {
             return "已配置 \(vocabDetail.asrTerms.count) 个热词 · \(vocabDetail.mappings.count) 条纠错映射"
         }()
 
-        let totalTok = self.vm.history.compactMap(\.totalTokens).reduce(0, +)
+        let totals = self.vm.historyTotals
         let historySubtitle: String = {
-            if self.vm.history.isEmpty { return "查看每次识别耗时与 Token 明细" }
-            if totalTok > 0 { return "最近 \(self.vm.history.count) 条 · 累计 \(totalTok) tok" }
-            return "最近 \(self.vm.history.count) 条记录"
+            if totals.recordCount == 0 && self.vm.history.isEmpty {
+                return "查看每次识别耗时与费用明细"
+            }
+            let count = max(totals.recordCount, self.vm.history.count)
+            let costStr = totals.totalCost.formatted(zeroLabel: "")
+            if !costStr.isEmpty {
+                return "累计 \(count) 条 · 约 \(costStr)"
+            }
+            if totals.totalTokens > 0 {
+                return "累计 \(count) 条 · \(totals.totalTokens) tok"
+            }
+            return "累计 \(count) 条记录"
         }()
 
         return VStack(spacing: 0) {

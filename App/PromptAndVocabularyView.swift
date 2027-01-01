@@ -6,11 +6,21 @@ struct PromptAndVocabularyView: View {
     var body: some View {
         Form {
             Section {
-                TextEditor(text: $settings.customVocabularyText)
-                    .frame(minHeight: 130)
-                    .font(.footnote)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: $settings.customVocabularyText)
+                        .frame(minHeight: 130)
+                        .font(.footnote)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if settings.customVocabularyText.isEmpty {
+                        Text("例如：\nSwiftPM\n压某 -> YAML")
+                            .font(.footnote)
+                            .foregroundStyle(.tertiary)
+                            .padding(.top, 8)
+                            .padding(.leading, 5)
+                            .allowsHitTesting(false)
+                    }
+                }
             } header: {
                 HStack {
                     Text("专属热词与误听纠错映射")
