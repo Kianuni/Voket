@@ -23,11 +23,14 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
     private var state: KeyboardState = .loading
     private var activeSettings: VoketSettings = .defaultSettings()
 
-    // Recording, streaming & zero-loss retry state
+    // Recording, streaming, anti-misinsertion guard & zero-loss retry state
     private var pcmBuffer = Data()
     private var inFlightPCMForCancelSave: Data?
     private var inFlightEditSelectionForCancelSave: String?
     private var discardCurrentRecording = false
+    private var pendingAutoStartAfterCaptureReady = false
+    private var activeDictationToken: UUID?
+    private var recordingTargetKeyboardType: UIKeyboardType?
     private var processingTask: Task<Void, Never>?
     private var liveSession: (any RealtimeTranscribeSessionProtocol)?
     private var liveSessionEncounteredError: Error?
@@ -175,6 +178,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        capture.attach(to: view)
         activeSettings = configStore.loadSettings()
         modePill.setSelectedMode(activeSettings.pipelineMode, animated: false)
         refreshDynamicReturnKey()
@@ -191,6 +195,8 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        activeDictationToken = nil
+        pendingAutoStartAfterCaptureReady = false
         stopBackspaceTimers()
         tearDownStandbySession()
         if capture.isCapturing {
@@ -205,6 +211,9 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         tearDownStandbySession()
         if state != .recording {
             pcmBuffer.removeAll(keepingCapacity: false)
+        }
+        if state == .idle && !capture.isCapturing {
+            capture.releaseForMemoryWarning()
         }
     }
 
@@ -348,6 +357,10 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                 self.state = .idle
                 self.updateUI(animated: false)
                 self.updateIdleHint()
+            }
+            if self.pendingAutoStartAfterCaptureReady && self.state == .idle {
+                self.pendingAutoStartAfterCaptureReady = false
+                self.beginRecording()
             }
         }
 
@@ -537,15 +550,20 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         }
 
         guard capture.isReady else {
-            updateUI(statusMessage: "语音模块加载中…", animated: false)
+            capture.attach(to: view)
+            pendingAutoStartAfterCaptureReady = true
+            updateUI(statusMessage: "语音模块唤醒中…", animated: false)
             return
         }
 
+        pendingAutoStartAfterCaptureReady = false
         impactLight.impactOccurred()
         pcmBuffer.removeAll(keepingCapacity: true)
         discardCurrentRecording = false
         livePreviewText = ""
         activeSelectedTextForEdit = currentSelectedText()
+        activeDictationToken = UUID()
+        recordingTargetKeyboardType = textDocumentProxy.keyboardType
         liveSessionEncounteredError = nil
         liveSession?.cancel()
         liveSession = nil
@@ -590,9 +608,23 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
     }
 
     private func finishRecordingAndSubmit() {
-        impactLight.impactOccurred()
         discardCurrentRecording = false
         capture.stop(immediate: false)
+    }
+
+    private func isSafeToInsertResult(sessionToken: UUID) -> Bool {
+        guard view.window != nil,
+              activeDictationToken == sessionToken,
+              textDocumentProxy.isSecureTextEntry != true
+        else {
+            return false
+        }
+        if let expectedType = recordingTargetKeyboardType,
+           let currentType = textDocumentProxy.keyboardType,
+           currentType != expectedType {
+            return false
+        }
+        return true
     }
 
     private func handleCaptureEnded(_ reason: WebAudioCapture.EndReason) {
@@ -607,10 +639,16 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             liveSession = nil
             livePreviewText = ""
             activeSelectedTextForEdit = nil
+            activeDictationToken = nil
             state = .idle
             updateIdleHint()
             prewarmStandbyIfNeeded()
             return
+        }
+
+        // Fire stop haptic strictly after mic capture + post-roll finishes so the tap motor is never recorded
+        if case .stoppedByUser = reason {
+            impactLight.impactOccurred()
         }
 
         if let activeLive = liveSession {
@@ -688,6 +726,12 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         livePreviewLabel.textColor = mutedCaptionColor
         updateUI(statusMessage: nil, animated: true)
 
+        let sessionToken = activeDictationToken ?? UUID()
+        activeDictationToken = sessionToken
+        if recordingTargetKeyboardType == nil {
+            recordingTargetKeyboardType = textDocumentProxy.keyboardType
+        }
+
         processingTask?.cancel()
         processingTask = Task { [weak self] in
             guard let self else { return }
@@ -702,7 +746,12 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                 await MainActor.run {
                     self.inFlightPCMForCancelSave = nil
                     self.inFlightEditSelectionForCancelSave = nil
-                    self.handleDictationSuccess(outcome, settings: settings, wasEdit: editSelection != nil)
+                    self.handleDictationSuccess(
+                        outcome,
+                        settings: settings,
+                        wasEdit: editSelection != nil,
+                        sessionToken: sessionToken
+                    )
                     self.prewarmStandbyIfNeeded()
                 }
             } catch is CancellationError {
@@ -741,14 +790,29 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         }
     }
 
-    private func handleDictationSuccess(_ outcome: DictationOutcome, settings: VoketSettings, wasEdit: Bool) {
+    private func handleDictationSuccess(
+        _ outcome: DictationOutcome,
+        settings: VoketSettings,
+        wasEdit: Bool,
+        sessionToken: UUID
+    ) {
         state = .idle
         failedVault.clear()
         livePreviewText = ""
+        let canInsert = isSafeToInsertResult(sessionToken: sessionToken)
+        activeDictationToken = nil
+        recordingTargetKeyboardType = nil
 
         let text = outcome.finalText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
             updateUI(statusMessage: "未识别到有效文字", isError: false, animated: true)
+            return
+        }
+
+        guard canInsert else {
+            if view.window != nil {
+                updateUI(statusMessage: "输入框已切换 · 结果已存入历史", isError: false, animated: true)
+            }
             return
         }
 
@@ -775,6 +839,8 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         let settings = activeSettings
         let editSelection = activeSelectedTextForEdit
         let wasEdit = (editSelection != nil)
+        let sessionToken = activeDictationToken ?? UUID()
+        activeDictationToken = sessionToken
         activeSelectedTextForEdit = nil
         let audioSeconds = WAVEncoder.durationSeconds(pcmByteCount: capturedPCM.count)
         let priorSocketError = liveSessionEncounteredError
@@ -947,8 +1013,15 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                 }
 
                 let totalMs = result.postStopMs + editMs
+                let canInsert = self.isSafeToInsertResult(sessionToken: sessionToken)
+                self.activeDictationToken = nil
+                self.recordingTargetKeyboardType = nil
 
-                if finalText.isEmpty {
+                if !canInsert {
+                    if self.view.window != nil && !finalText.isEmpty {
+                        self.updateUI(statusMessage: "输入框已切换 · 结果已存入历史", isError: false, animated: true)
+                    }
+                } else if finalText.isEmpty {
                     if wasEdit {
                         self.textDocumentProxy.deleteBackward()
                         self.lastUndoAction = nil
@@ -1018,6 +1091,8 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         liveSession = nil
         livePreviewText = ""
         activeSelectedTextForEdit = nil
+        activeDictationToken = nil
+        recordingTargetKeyboardType = nil
         state = .idle
         impactLight.impactOccurred()
 

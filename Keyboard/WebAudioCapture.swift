@@ -7,8 +7,8 @@ import WebKit
 /// 1. Uses a real-time `AudioWorkletNode` (128-frame quantum = ~2.67 ms at 48 kHz) loaded via inline Blob URL
 ///    with anti-aliased low-pass decimation to 16 kHz Int16 PCM and zero-copy `Transferable` ArrayBuffer IPC
 ///    (automatically falls back to `ScriptProcessor(512)` if AudioWorklet is unavailable).
-/// 2. Implements `flushAndStop()` tail draining (~80 ms safety cap) so lifting your finger immediately after
-///    the last word never truncates the final syllable.
+/// 2. Implements a 170 ms post-roll + `flushAndStop()` tail draining so lifting your finger right after the
+///    last word never truncates the final syllable, and supports lazy `WKWebView` release on memory warnings.
 @MainActor
 final class WebAudioCapture: NSObject {
     enum EndReason: Equatable {
@@ -27,35 +27,64 @@ final class WebAudioCapture: NSObject {
     private(set) var isReady = false
     private(set) var isCapturing = false
     private var isStopping = false
-    private let webView: WKWebView
+    private var webView: WKWebView?
+    private weak var hostView: UIView?
     private var heartbeat: Timer?
     private var stopFallbackTimer: Timer?
 
     override init() {
+        super.init()
+    }
+
+    private func makeWebView() -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
         configuration.websiteDataStore = .nonPersistent()
-        webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: configuration)
-        super.init()
         configuration.userContentController.add(WeakMessageHandler(self), name: "capture")
-        webView.uiDelegate = self
-        webView.navigationDelegate = self
-        webView.alpha = 0.01
-        webView.isUserInteractionEnabled = false
-        webView.accessibilityElementsHidden = true
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: configuration)
+        view.uiDelegate = self
+        view.navigationDelegate = self
+        view.alpha = 0.01
+        view.isUserInteractionEnabled = false
+        view.accessibilityElementsHidden = true
+        return view
     }
 
     /// The web view must remain attached in the keyboard's view hierarchy for WebKit audio capture.
     func attach(to view: UIView) {
-        guard webView.superview == nil else { return }
-        view.addSubview(webView)
-        view.sendSubviewToBack(webView)
-        webView.loadHTMLString(Self.page, baseURL: URL(string: "https://keyboard-dictation.invalid/"))
+        hostView = view
+        if let existing = webView {
+            if existing.superview == nil {
+                view.addSubview(existing)
+                view.sendSubviewToBack(existing)
+            }
+            return
+        }
+        isReady = false
+        let created = makeWebView()
+        webView = created
+        view.addSubview(created)
+        view.sendSubviewToBack(created)
+        created.loadHTMLString(Self.page, baseURL: URL(string: "https://keyboard-dictation.invalid/"))
+    }
+
+    /// Releases the idle `WKWebView` under iOS Jetsam memory pressure; lazily re-attached on next appear/tap.
+    func releaseForMemoryWarning() {
+        guard !isCapturing, !isStopping, let existing = webView else { return }
+        heartbeat?.invalidate()
+        heartbeat = nil
+        stopFallbackTimer?.invalidate()
+        stopFallbackTimer = nil
+        isReady = false
+        existing.stopLoading()
+        existing.configuration.userContentController.removeScriptMessageHandler(forName: "capture")
+        existing.removeFromSuperview()
+        webView = nil
     }
 
     func start() {
-        guard isReady, !isCapturing else { return }
+        guard isReady, !isCapturing, let webView else { return }
         isCapturing = true
         isStopping = false
         stopFallbackTimer?.invalidate()
@@ -63,7 +92,7 @@ final class WebAudioCapture: NSObject {
         heartbeat?.invalidate()
         heartbeat = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                _ = try? await self?.webView.evaluateJavaScript("captureHeartbeat()")
+                _ = try? await self?.webView?.evaluateJavaScript("captureHeartbeat()")
             }
         }
         webView.evaluateJavaScript("startCapture(); 0") { [weak self] _, error in
@@ -75,19 +104,19 @@ final class WebAudioCapture: NSObject {
         }
     }
 
-    /// Drains any remaining audio frames inside the AudioWorklet accumulator before closing the stream.
+    /// Holds capture briefly (~170 ms post-roll) then drains remaining AudioWorklet frames before closing the stream.
     func stop(immediate: Bool = false) {
         guard isCapturing else { return }
         if immediate {
-            webView.evaluateJavaScript("stopCaptureImmediate(); 0")
+            webView?.evaluateJavaScript("stopCaptureImmediate(); 0")
             finish(reason: .stoppedByUser)
             return
         }
         guard !isStopping else { return }
         isStopping = true
-        webView.evaluateJavaScript("flushAndStopCapture(); 0")
+        webView?.evaluateJavaScript("flushAndStopCapture(); 0")
         stopFallbackTimer?.invalidate()
-        stopFallbackTimer = Timer.scheduledTimer(withTimeInterval: 0.095, repeats: false) { [weak self] _ in
+        stopFallbackTimer = Timer.scheduledTimer(withTimeInterval: 0.28, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 self?.finish(reason: .stoppedByUser)
             }
@@ -100,9 +129,13 @@ final class WebAudioCapture: NSObject {
         heartbeat = nil
         stopFallbackTimer?.invalidate()
         stopFallbackTimer = nil
-        webView.stopLoading()
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "capture")
-        webView.removeFromSuperview()
+        isReady = false
+        if let existing = webView {
+            existing.stopLoading()
+            existing.configuration.userContentController.removeScriptMessageHandler(forName: "capture")
+            existing.removeFromSuperview()
+            webView = nil
+        }
     }
 
     private func finish(reason: EndReason) {
@@ -249,9 +282,11 @@ final class WebAudioCapture: NSObject {
       let stopping = false, stream, context, source, workletNode, processor, sink, watchdog;
       const audioSession = navigator.audioSession;
       const previousType = audioSession?.type ?? 'auto';
+      let postRollTimer = null;
       const cleanup = () => {
         if (stopping) return;
         stopping = true;
+        clearTimeout(postRollTimer);
         clearInterval(watchdog);
         if (workletNode) { workletNode.port.onmessage = null; workletNode.disconnect(); }
         if (processor) { processor.onaudioprocess = null; processor.disconnect(); }
@@ -265,24 +300,29 @@ final class WebAudioCapture: NSObject {
       stopImmediateFn = cleanup;
       flushAndStopFn = () => {
         if (stopping) { post({ type: 'flushed' }); return; }
-        if (workletNode) {
-          let done = false;
-          const finishFlush = () => {
-            if (done) return;
-            done = true;
-            cleanup();
-            post({ type: 'flushed' });
-          };
-          setTimeout(finishFlush, 65);
-          try {
-            workletNode.port.postMessage('flush');
-          } catch (_) {
-            finishFlush();
+        const beginFlush = () => {
+          if (stopping) { post({ type: 'flushed' }); return; }
+          if (workletNode) {
+            let done = false;
+            const finishFlush = () => {
+              if (done) return;
+              done = true;
+              cleanup();
+              post({ type: 'flushed' });
+            };
+            setTimeout(finishFlush, 65);
+            try {
+              workletNode.port.postMessage('flush');
+            } catch (_) {
+              finishFlush();
+            }
+            workletNode._onFlushed = finishFlush;
+          } else {
+            setTimeout(() => { cleanup(); post({ type: 'flushed' }); }, 35);
           }
-          workletNode._onFlushed = finishFlush;
-        } else {
-          setTimeout(() => { cleanup(); post({ type: 'flushed' }); }, 35);
-        }
+        };
+        // Keep mic open for a 170 ms post-roll so releasing right after the final syllable never clips trailing speech
+        postRollTimer = setTimeout(beginFlush, 170);
       };
 
       try {
