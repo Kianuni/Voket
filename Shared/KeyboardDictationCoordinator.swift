@@ -623,6 +623,23 @@ public final class KeyboardDictationCoordinator {
         guard phase == .idle, let snapshot = failedVault.loadSnapshot() else {
             return false
         }
+        let editSelection = snapshot.meta.selectedTextForEdit
+        let exactTarget = snapshot.meta.expectedTrailingTarget ?? snapshot.meta.selectedTextForEdit
+        let isPlainDictation = (editSelection == nil)
+            && snapshot.meta.isTrailingRevision != true
+            && (exactTarget?.isEmpty ?? true)
+        let hasFallbackSelection = !(fallbackSelectedText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasLiveSelection = !(targetIdentityProvider?().selectedText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        if isPlainDictation && (hasFallbackSelection || hasLiveSelection) {
+            onCompletion?(
+                .statusNotice(
+                    message: VoketL10n.tr("coordinator.status.retry_clear_selection"),
+                    isError: true,
+                    autoDismissAfter: nil
+                )
+            )
+            return true
+        }
         tapBeganAt = nil
         micStartedAt = nil
         recordedMicStartupMs = nil
@@ -632,8 +649,6 @@ public final class KeyboardDictationCoordinator {
         activeDictationToken = UUID()
         recordingTargetKeyboardTypeRawValue = targetKeyboardTypeRawValue
         recordingDocumentIdentifier = targetIdentityProvider?().documentIdentifier
-        let editSelection = snapshot.meta.selectedTextForEdit ?? fallbackSelectedText
-        let exactTarget = snapshot.meta.expectedTrailingTarget ?? snapshot.meta.selectedTextForEdit
         if snapshot.meta.isTrailingRevision == true, let exactTarget, !exactTarget.isEmpty {
             activeTrailingReplaceTarget = exactTarget
         } else if let exactTarget,

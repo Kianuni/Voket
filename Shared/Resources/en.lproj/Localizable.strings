@@ -225,6 +225,7 @@
 "coordinator.status.no_text" = "No speech recognized";
 "coordinator.status.failed_saved_with_detail" = "↻ %ds saved (%@) · Tap to retry";
 "coordinator.status.failed_saved" = "↻ %ds saved · Tap to retry";
+"coordinator.status.retry_clear_selection" = "Clear selection to retry · Recording saved";
 "capture.error.start_failed" = "Failed to start recording: %@";
 
 /* Network, Errors & Connectivity */

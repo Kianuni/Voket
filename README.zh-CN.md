@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Kianuni/Voket/releases/download/v1.2.2/Voket-v1.2.2-unsigned.ipa"><img src="docs/download-ipa-zh.svg" width="268" height="46" alt="下载 Voket 1.2.2 自签名 IPA"></a><br>
+  <a href="https://github.com/Kianuni/Voket/releases/download/v1.2.3/Voket-v1.2.3-unsigned.ipa"><img src="docs/download-ipa-zh.svg" width="268" height="46" alt="下载 Voket 1.2.3 自签名 IPA"></a><br>
   <sub>iOS 18+ · iPhone · 无签名 arm64 IPA 供自签名安装 · <a href="#快速开始">安装说明</a></sub>
 </p>
 
@@ -28,7 +28,7 @@ Voket 是一个面向个人 iPhone 的开源语音输入法，在 iOS 键盘扩�
 
 ### 方式一：下载无签名 IPA 自签名安装
 
-1. 前往 [Releases](https://github.com/Kianuni/Voket/releases/tag/v1.2.2) 下载 `Voket-v1.2.2-unsigned.ipa`。
+1. 前往 [Releases](https://github.com/Kianuni/Voket/releases/tag/v1.2.3) 下载 `Voket-v1.2.3-unsigned.ipa`。
 2. 使用支持 App Group 权限的证书或工具重签安装（如个人 Apple 开发者证书、付费自签证书配合 Feather / ESign / Sideloadly，或 TrollStore）。注意 7 天免费 Apple ID 会被 iOS 剥离 App Group，导致宿主 App 与键盘扩展无法共享配置。
 3. Voket 运行时会自动从 `embedded.mobileprovision` 读取当前签名的 App Group 与 Keychain 组，重签修改 Bundle ID 或 Team ID 后无需手改 `Info.plist`。
 

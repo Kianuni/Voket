@@ -225,6 +225,7 @@
 "coordinator.status.no_text" = "未识别到有效文字";
 "coordinator.status.failed_saved_with_detail" = "↻ %ds 已保留（%@）· 点此重试";
 "coordinator.status.failed_saved" = "↻ %ds 已保留 · 点此重试";
+"coordinator.status.retry_clear_selection" = "请先取消选区再重试 · 录音已保留";
 "capture.error.start_failed" = "启动录音失败：%@";
 
 /* Network, Errors & Connectivity */

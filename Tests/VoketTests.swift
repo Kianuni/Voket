@@ -2629,3 +2629,49 @@ final class VoketReviewTests: XCTestCase {
         XCTAssertEqual(counters[2], counters[0], "Stop every acquired stream on failure")
     }
 }
+
+extension VoketReviewTests {
+    @MainActor
+    func testV122PlainRetryDoesNotRepurposeNewSelection() async throws {
+        try await withFixture(preset: .openAI) { c, _, _ in
+            var settings = c.activeSettings
+            settings.enableCleanupInTwoStage = false
+            c.configStore.saveSettings(settings)
+            let doc = UUID()
+            let unrelated = "OTHER-PARAGRAPH-123"
+            c.targetIdentityProvider = { (doc, unrelated) }
+            _ = try XCTUnwrap(c.failedVault.save(
+                pcmData: Data(repeating: 10, count: 32_000), selectedTextForEdit: nil, errorSummary: "offline"
+            ))
+            let forwarded = OSAllocatedUnfairLock(initialState: false)
+            MockCloudURLProtocol.handler = { request in
+                let url = try XCTUnwrap(request.url)
+                if url.path.hasSuffix("/chat/completions") {
+                    // URLProtocol can receive a stream instead of the original Data.
+                    var bytes = request.httpBody ?? Data()
+                    if bytes.isEmpty, let stream = request.httpBodyStream {
+                        stream.open()
+                        defer { stream.close() }
+                        var buf = [UInt8](repeating: 0, count: 4096)
+                        while stream.hasBytesAvailable {
+                            let n = stream.read(&buf, maxLength: buf.count)
+                            if n <= 0 { break }
+                            bytes.append(contentsOf: buf.prefix(n))
+                        }
+                    }
+                    XCTAssertFalse(bytes.isEmpty, "Could not inspect mock POST")
+                    let found = String(decoding: bytes, as: UTF8.self).contains(unrelated)
+                    forwarded.withLock { $0 = $0 || found }
+                }
+                let body = url.path.hasSuffix("/audio/transcriptions")
+                    ? #"{"text":"明天开会"}"# : #"{"choices":[{"message":{"content":"改写完成"}}]}"#
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+            }
+            var effect: CoordinatorCompletionEffect?
+            c.onCompletion = { effect = $0 }
+            _ = c.retrySavedRecording(fallbackSelectedText: unrelated, targetKeyboardTypeRawValue: 0)
+            await c.processingTask?.value
+            XCTAssertFalse(forwarded.withLock { $0 }, "Unrelated text in a new editing request. Effect: \(String(describing: effect))")
+        }
+    }
+}
