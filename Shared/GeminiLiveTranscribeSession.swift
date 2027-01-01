@@ -36,6 +36,7 @@ public final class GeminiLiveTranscribeSession: RealtimeTranscribeSessionProtoco
         var isSetupComplete = false
         var isClosed = false
         var isFinishing = false
+        var didReceiveFinalResult = false
 
         var pcmStaging = Data()
         var pendingPayloads: [String] = []
@@ -107,6 +108,7 @@ public final class GeminiLiveTranscribeSession: RealtimeTranscribeSessionProtoco
             s.isSetupComplete = false
             s.isClosed = false
             s.isFinishing = false
+            s.didReceiveFinalResult = false
             s.pcmStaging.removeAll(keepingCapacity: true)
             s.pendingPayloads.removeAll(keepingCapacity: true)
             s.finalizedText = ""
@@ -128,6 +130,7 @@ public final class GeminiLiveTranscribeSession: RealtimeTranscribeSessionProtoco
         guard !data.isEmpty else { return }
         let framesToSend: [Data] = state.withLock { s in
             guard !s.isClosed, !s.isFinishing else { return [] }
+            s.didReceiveFinalResult = false
             s.pcmStaging.append(data)
             var out: [Data] = []
             while s.pcmStaging.count >= chunkTargetBytes {
@@ -144,19 +147,15 @@ public final class GeminiLiveTranscribeSession: RealtimeTranscribeSessionProtoco
     public func finishAudioAndAwaitFinal(timeoutSeconds: Double = 3.2) async throws -> LiveTranscribeResult {
         let stopStart = ContinuousClock.now
 
-        let (trailingPCM, alreadyFailed, currentFinal, currentInterim, currentUsage): (Data, Error?, String, String, TokenUsage?) = state.withLock { s in
+        let (trailingPCM, alreadyFailed): (Data, Error?) = state.withLock { s in
             s.isFinishing = true
             let rem = s.pcmStaging
             s.pcmStaging.removeAll(keepingCapacity: false)
-            return (rem, s.fatalError, s.finalizedText, s.interimText, s.latestUsage)
+            return (rem, s.fatalError)
         }
 
         if let alreadyFailed {
             close()
-            if !currentFinal.isEmpty || !currentInterim.isEmpty {
-                let merged = Self.mergedDisplayText(finalized: currentFinal, interim: currentInterim)
-                return LiveTranscribeResult(finalText: merged, usage: currentUsage, postStopMs: Self.elapsedMs(since: stopStart))
-            }
             throw alreadyFailed
         }
 
@@ -167,14 +166,18 @@ public final class GeminiLiveTranscribeSession: RealtimeTranscribeSessionProtoco
 
         let timeoutTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(timeoutSeconds))
-            self?.resolveFinish(with: nil)
+            guard !Task.isCancelled else { return }
+            self?.resolveFinish(with: CloudDictationError.networkFailure(VoketL10n.tr("error.timeout")))
         }
 
         do {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 let immediate: (Bool, Error?) = state.withLock { s in
                     if s.isClosed {
-                        return (true, s.fatalError)
+                        return (true, s.fatalError ?? CancellationError())
+                    }
+                    if s.didReceiveFinalResult {
+                        return (true, nil)
                     }
                     s.finishContinuation = continuation
                     return (false, nil)
@@ -189,23 +192,23 @@ public final class GeminiLiveTranscribeSession: RealtimeTranscribeSessionProtoco
             }
         } catch {
             timeoutTask.cancel()
-            let (fallbackText, fallbackUsage) = state.withLock { s in
-                (Self.mergedDisplayText(finalized: s.finalizedText, interim: s.interimText), s.latestUsage)
-            }
             close()
-            if !fallbackText.isEmpty {
-                return LiveTranscribeResult(finalText: fallbackText, usage: fallbackUsage, postStopMs: Self.elapsedMs(since: stopStart))
-            }
             throw error
         }
 
         timeoutTask.cancel()
-        let (finalText, usage) = state.withLock { s in
-            (Self.mergedDisplayText(finalized: s.finalizedText, interim: s.interimText), s.latestUsage)
+        let (finalized, usage, didFinish, fatalErr): (String, TokenUsage?, Bool, Error?) = state.withLock { s in
+            (s.finalizedText, s.latestUsage, s.didReceiveFinalResult, s.fatalError)
         }
         close()
+        if let fatalErr {
+            throw fatalErr
+        }
+        guard didFinish else {
+            throw CloudDictationError.networkFailure(VoketL10n.tr("error.timeout"))
+        }
         return LiveTranscribeResult(
-            finalText: finalText.trimmingCharacters(in: .whitespacesAndNewlines),
+            finalText: finalized.trimmingCharacters(in: .whitespacesAndNewlines),
             usage: usage,
             postStopMs: Self.elapsedMs(since: stopStart)
         )
@@ -362,6 +365,9 @@ public final class GeminiLiveTranscribeSession: RealtimeTranscribeSessionProtoco
                 let (shouldFinishAfterShortPause, callback): (Bool, (@Sendable (String, Bool) -> Void)?) = state.withLock { s in
                     s.finalizedText = text
                     s.interimText = ""
+                    if s.isFinishing {
+                        s.didReceiveFinalResult = true
+                    }
                     return (s.isFinishing, s.onDisplayTextChanged)
                 }
                 callback?(text, true)
@@ -373,7 +379,10 @@ public final class GeminiLiveTranscribeSession: RealtimeTranscribeSessionProtoco
                 }
 
             case .turnComplete:
-                let shouldFinish = state.withLock { $0.isFinishing }
+                let shouldFinish = state.withLock { s -> Bool in
+                    s.didReceiveFinalResult = true
+                    return s.isFinishing
+                }
                 if shouldFinish {
                     resolveFinish(with: nil)
                 }
@@ -452,7 +461,7 @@ public final class GeminiLiveTranscribeSession: RealtimeTranscribeSessionProtoco
         rTask?.cancel()
         task?.cancel(with: .normalClosure, reason: nil)
         sCont?.resume(throwing: CancellationError())
-        fCont?.resume()
+        fCont?.resume(throwing: CancellationError())
     }
 
     internal static func elapsedMs(since start: ContinuousClock.Instant) -> Int {

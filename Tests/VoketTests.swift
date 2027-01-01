@@ -2016,6 +2016,233 @@ final class VoketTests: XCTestCase {
         )
         XCTAssertEqual(ModelPricingEstimator.estimateForLegacyEntry(enSiliconFlowEntry), .zero)
     }
+
+    // MARK: - Additional Stability & Race-Condition Regression Tests (Undo, Document Identity, Port Isolation, Late Mic)
+
+    @MainActor
+    func testVerifiedUndoBlocksCursorMoveDocumentSwitchSelectionAndRestoresRevisions() async throws {
+        let docA = UUID()
+        let docB = UUID()
+        let suiteName = "dev.voket.undo-verify.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(suiteName, isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let coordinator = KeyboardDictationCoordinator(
+            configStore: VoketConfigStore(defaults: defaults, keychain: SharedKeychain(service: suiteName, accessGroup: nil)),
+            historyStore: DictationHistoryStore(defaults: defaults),
+            failedVault: FailedDictationVault(directoryURL: tempDir)
+        )
+
+        // 1. Normal insert verified on docA
+        coordinator.deliverResolvedOutput(
+            finalText: "你好世界",
+            wasEdit: false,
+            replacedSelectionText: nil,
+            trailingTarget: nil,
+            appliedDocumentIdentifier: docA,
+            autoSubmitRequested: false,
+            returnKeyTypeRawValue: 0,
+            safety: (true, true),
+            waitSec: 0.2,
+            usage: nil
+        )
+        XCTAssertTrue(coordinator.canExecuteUndo(documentContextBeforeInput: "旧文本你好世界", selectedText: nil, currentDocumentIdentifier: docA))
+        // Cursor moved to an earlier paragraph: must be rejected with zero deletion
+        XCTAssertFalse(coordinator.canExecuteUndo(documentContextBeforeInput: "旧文本", selectedText: nil, currentDocumentIdentifier: docA))
+        // Different document with coincidentally identical suffix: must be rejected
+        XCTAssertFalse(coordinator.canExecuteUndo(documentContextBeforeInput: "你好世界", selectedText: nil, currentDocumentIdentifier: docB))
+        // Active selection present: must be rejected
+        XCTAssertFalse(coordinator.canExecuteUndo(documentContextBeforeInput: "旧文本你好世界", selectedText: "世界", currentDocumentIdentifier: docA))
+
+        // Manual single backspace trims expected suffix cleanly and still allows verified undo
+        coordinator.noteSingleBackspace()
+        XCTAssertTrue(coordinator.canExecuteUndo(documentContextBeforeInput: "旧文本你好世", selectedText: nil, currentDocumentIdentifier: docA))
+        let cmd1 = coordinator.consumeVerifiedUndo(documentContextBeforeInput: "旧文本你好世", selectedText: nil, currentDocumentIdentifier: docA)
+        XCTAssertEqual(cmd1, .deleteText(expectedSuffix: "你好世"))
+
+        // 2. Trailing revision undo restores the original sentence rather than deleting it outright
+        coordinator.recordTrailingReplacementApplied(
+            newText: "See you at 3 PM.",
+            replacedSuffix: "下午三点见。",
+            documentIdentifier: docA
+        )
+        let cmd2 = coordinator.consumeVerifiedUndo(
+            documentContextBeforeInput: "备注：See you at 3 PM.",
+            selectedText: nil,
+            currentDocumentIdentifier: docA
+        )
+        XCTAssertEqual(cmd2, .replaceText(expectedSuffix: "See you at 3 PM.", restoreText: "下午三点见。"))
+
+        // 3. Clear-all undo rejects if cursor is no longer at cleared start or document changed
+        coordinator.recordClearAllUndo("清空前的草稿", documentIdentifier: docA)
+        XCTAssertFalse(coordinator.canExecuteUndo(documentContextBeforeInput: "新打的字", selectedText: nil, currentDocumentIdentifier: docA))
+        XCTAssertFalse(coordinator.canExecuteUndo(documentContextBeforeInput: "", selectedText: nil, currentDocumentIdentifier: docB))
+        let cmd3 = coordinator.consumeVerifiedUndo(documentContextBeforeInput: "", selectedText: nil, currentDocumentIdentifier: docA)
+        XCTAssertEqual(cmd3, .insertText("清空前的草稿"))
+    }
+
+    @MainActor
+    func testInsertionSafetyBlocksDocumentSwitchAndSelectionDriftWithoutDismiss() async throws {
+        let docA = UUID()
+        let docB = UUID()
+        let suiteName = "dev.voket.doc-guard.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(suiteName, isDirectory: true)
+        let keychain = SharedKeychain(service: suiteName, accessGroup: nil)
+        let store = VoketConfigStore(defaults: defaults, keychain: keychain)
+        var settings = VoketSettings.defaultSettings()
+        settings.applyPreset(.dashscopeLiveStream)
+        store.saveSettings(settings)
+        store.setAPIKey("sk-doc-guard", for: .dashscope, baseURL: settings.asrBaseURL)
+        defer {
+            keychain.delete(account: CloudProviderKind.dashscope.keychainAccount(forBaseURL: settings.asrBaseURL))
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let socket = MockRealtimeSession()
+        let coordinator = KeyboardDictationCoordinator(
+            configStore: store,
+            historyStore: DictationHistoryStore(defaults: defaults),
+            failedVault: FailedDictationVault(directoryURL: tempDir),
+            realtimeSessionFactory: { _, _, _ in socket }
+        )
+        var activeDoc = docA
+        var activeSelection: String? = nil
+        coordinator.insertionContextProvider = { (true, false, 0) }
+        coordinator.textContextProvider = { ("", TextContextFormatter.returnKeySendRawValue) }
+        coordinator.targetIdentityProvider = { (activeDoc, activeSelection) }
+        _ = coordinator.markCaptureReady()
+
+        // Case 1: Same keyboardType, keyboard NEVER dismissed, but documentIdentifier changed docA -> docB
+        var effect: CoordinatorCompletionEffect?
+        coordinator.onCompletion = { effect = $0 }
+        socket.resultToReturn = LiveTranscribeResult(finalText: "发给A的消息", usage: nil, postStopMs: 20)
+        try coordinator.prepareToStartRecording(selectedText: nil, targetKeyboardTypeRawValue: 0)
+        coordinator.noteCaptureStarted()
+        coordinator.appendCapturedAudio(Data(repeating: 10, count: 32_000), rms: 0.1)
+        coordinator.autoSubmitReturnOnCompletion = true
+        coordinator.noteStopInitiated()
+        coordinator.handleCaptureEnded(.stoppedByUser)
+        activeDoc = docB
+        await coordinator.processingTask?.value
+        guard case .blockedByTargetSwitch(let showNotice) = effect else {
+            return XCTFail("Expected .blockedByTargetSwitch across document change, got \(String(describing: effect))")
+        }
+        XCTAssertTrue(showNotice)
+
+        // Case 2: Speak-to-Edit selection changes before result arrives -> must block instead of overwriting wrong text
+        effect = nil
+        activeDoc = docA
+        activeSelection = "旧选区"
+        let oldHandler = MockCloudURLProtocol.handler
+        let mockCfg = URLSessionConfiguration.ephemeral
+        mockCfg.protocolClasses = [MockCloudURLProtocol.self]
+        let mockSession = URLSession(configuration: mockCfg)
+        defer {
+            mockSession.invalidateAndCancel()
+            MockCloudURLProtocol.handler = oldHandler
+        }
+        MockCloudURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let data = Data(#"{"choices":[{"message":{"content":"新文本"}}]}"#.utf8)
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
+        }
+        let socket2 = MockRealtimeSession()
+        socket2.resultToReturn = LiveTranscribeResult(finalText: "改一下", usage: nil, postStopMs: 20)
+        let coord2 = KeyboardDictationCoordinator(
+            configStore: store,
+            historyStore: DictationHistoryStore(defaults: defaults),
+            failedVault: FailedDictationVault(directoryURL: tempDir),
+            pipeline: CloudDictationPipeline(client: CloudDictationClient(session: mockSession), historyStore: DictationHistoryStore(defaults: defaults)),
+            realtimeSessionFactory: { _, _, _ in socket2 }
+        )
+        coord2.insertionContextProvider = { (true, false, 0) }
+        coord2.textContextProvider = { ("", 0) }
+        coord2.targetIdentityProvider = { (activeDoc, activeSelection) }
+        _ = coord2.markCaptureReady()
+        coord2.onCompletion = { effect = $0 }
+        try coord2.prepareToStartRecording(selectedText: "旧选区", targetKeyboardTypeRawValue: 0)
+        coord2.noteCaptureStarted()
+        coord2.appendCapturedAudio(Data(repeating: 10, count: 32_000), rms: 0.1)
+        coord2.noteStopInitiated()
+        coord2.handleCaptureEnded(.stoppedByUser)
+        activeSelection = "另一段选区"
+        await coord2.processingTask?.value
+        guard case .blockedByTargetSwitch = effect else {
+            return XCTFail("Expected .blockedByTargetSwitch when selection drifted, got \(String(describing: effect))")
+        }
+    }
+
+    func testHostPortKeychainIsolationAndCleanupOverrideIsolation() {
+        let p = CloudProviderKind.openAICompatible
+        XCTAssertEqual(p.keychainAccount(forBaseURL: ""), "")
+        XCTAssertEqual(p.keychainAccount(forBaseURL: "not-a-url"), "")
+        XCTAssertNotEqual(
+            p.keychainAccount(forBaseURL: "https://relay.invalid:8443/v1"),
+            p.keychainAccount(forBaseURL: "https://relay.invalid:9443/v1")
+        )
+        XCTAssertEqual(
+            p.keychainAccount(forBaseURL: "https://relay.invalid:443/v1"),
+            p.keychainAccount(forBaseURL: "https://relay.invalid/v1")
+        )
+        XCTAssertNotEqual(
+            p.cleanupOverrideKeychainAccount(forBaseURL: "https://a.invalid/v1"),
+            p.cleanupOverrideKeychainAccount(forBaseURL: "https://b.invalid/v1")
+        )
+    }
+
+    @MainActor
+    func testLateGetUserMediaAfterAudioContextFailureAndCleanLiveFinishControls() async throws {
+        // 1. Late getUserMedia resolving AFTER AudioContext already rejected must still stop acquired tracks
+        let html = WebAudioCapturePage.makeHTML()
+        let start = try XCTUnwrap(html.range(of: "<script>")).upperBound
+        let end = try XCTUnwrap(html.range(of: "</script>")).lowerBound
+        let program = """
+        let stops = 0, requests = 0;
+        const signals = [];
+        const window = { webkit: { messageHandlers: { capture: {
+          postMessage: msg => signals.push(msg.type)
+        } } } };
+        const navigator = { mediaDevices: {
+          getUserMedia() {
+            requests += 1;
+            return new Promise(resolve => setTimeout(() => {
+              resolve({ getTracks: () => [{ stop: () => { stops += 1; } }] });
+            }, 30));
+          }
+        } };
+        class AudioContext { constructor() { throw new Error('audio unavailable'); } }
+        \(html[start..<end])
+        await window.startCapture();
+        await new Promise(resolve => setTimeout(resolve, 60));
+        return [requests, signals.includes('failed') ? 1 : 0, stops];
+        """
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .nonPersistent()
+        let webView = WKWebView(frame: .zero, configuration: cfg)
+        let rawCounters = try await webView.callAsyncJavaScript(program, arguments: [:], in: nil, contentWorld: .page)
+        let counters = try XCTUnwrap(rawCounters as? [Int])
+        XCTAssertEqual(counters, [1, 1, 1], "Late getUserMedia resolution must still stop its track after failure")
+
+        // 2. Clean server finish positive controls on real Gemini & DashScope parsers
+        let gemini = GeminiLiveTranscribeSession()
+        gemini.handleIncomingData(Data(#"{"setupComplete":{}}"#.utf8))
+        gemini.handleIncomingData(Data(#"{"serverContent":{"inputTranscription":{"text":"干净定稿"},"turnComplete":true}}"#.utf8))
+        let geminiRes = try await gemini.finishAudioAndAwaitFinal(timeoutSeconds: 0.5)
+        XCTAssertEqual(geminiRes.finalText, "干净定稿")
+
+        let dash = DashScopeLiveTranscribeSession()
+        dash.handleIncomingData(Data(#"{"header":{"event":"task-started"}}"#.utf8))
+        dash.handleIncomingData(Data(#"{"header":{"event":"result-generated"},"payload":{"output":{"sentence":{"sentence_id":1,"text":"百炼整句。","sentence_end":true}}}}"#.utf8))
+        dash.handleIncomingData(Data(#"{"header":{"event":"task-finished"}}"#.utf8))
+        let dashRes = try await dash.finishAudioAndAwaitFinal(timeoutSeconds: 0.5)
+        XCTAssertEqual(dashRes.finalText, "百炼整句。")
+    }
 }
 
 private final class MockRealtimeSession: RealtimeTranscribeSessionProtocol, Sendable {
@@ -2125,4 +2352,280 @@ private final class MockCloudURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {}
+}
+
+
+// MARK: - Voket 1.2.0 regression cases
+// Append to Tests/VoketTests.swift to reuse its private test doubles.
+// No network, microphone or production credentials are required.
+final class VoketReviewTests: XCTestCase {
+    @MainActor
+    private func withFixture(
+        preset: ProviderPreset, live: (any RealtimeTranscribeSessionProtocol)? = nil,
+        run: (KeyboardDictationCoordinator, MockRealtimeSession, CloudDictationClient) async throws -> Void
+    ) async throws {
+        let id = "dev.voket.review." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(id, isDirectory: true)
+        let keychain = SharedKeychain(service: id, accessGroup: nil)
+        let store = VoketConfigStore(defaults: defaults, keychain: keychain)
+        var settings = VoketSettings.defaultSettings()
+        settings.applyPreset(preset)
+        settings.asrBaseURL = "https://a.invalid/v1"
+        settings.cleanupBaseURL = settings.asrBaseURL
+        store.saveSettings(settings)
+        let slot = settings.asrProvider.keychainAccount(forBaseURL: settings.asrBaseURL)
+        let oldHandler = MockCloudURLProtocol.handler
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [MockCloudURLProtocol.self]
+        let session = URLSession(configuration: cfg)
+        defer {
+            session.invalidateAndCancel()
+            MockCloudURLProtocol.handler = oldHandler
+            keychain.delete(account: slot)
+            defaults.removePersistentDomain(forName: id)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        MockCloudURLProtocol.handler = { _ in throw URLError(.notConnectedToInternet) }
+        store.setAPIKey("fixture-only", for: settings.asrProvider, baseURL: settings.asrBaseURL)
+        guard store.resolvedAPIKeys(for: settings).asrKey == "fixture-only" else {
+            XCTFail("Isolated test keychain unavailable")
+            return
+        }
+
+        let history = DictationHistoryStore(defaults: defaults)
+        let client = CloudDictationClient(session: session)
+        let socket = MockRealtimeSession()
+        let coordinator = KeyboardDictationCoordinator(
+            configStore: store, historyStore: history, failedVault: FailedDictationVault(directoryURL: directory),
+            pipeline: CloudDictationPipeline(client: client, historyStore: history),
+            realtimeSessionFactory: { settings, _, _ in settings.pipelineMode == .realtimeStreaming ? (live ?? socket) : nil }
+        )
+        coordinator.insertionContextProvider = { (true, false, 0) }
+        coordinator.textContextProvider = { ("", TextContextFormatter.returnKeySendRawValue) }
+        _ = coordinator.markCaptureReady()
+        try await run(coordinator, socket, client)
+    }
+
+    @MainActor
+    private func submit(
+        _ coordinator: KeyboardDictationCoordinator, selection: String? = nil,
+        send: Bool = false, disappearBeforeResult: Bool = false
+    ) async throws -> CoordinatorCompletionEffect {
+        var effect: CoordinatorCompletionEffect?
+        coordinator.onCompletion = { effect = $0 }
+        try coordinator.prepareToStartRecording(selectedText: selection, targetKeyboardTypeRawValue: 0)
+        coordinator.noteCaptureStarted()
+        coordinator.appendCapturedAudio(Data(repeating: 10, count: 32_000), rms: 0.1)
+        coordinator.autoSubmitReturnOnCompletion = send
+        coordinator.noteStopInitiated()
+        coordinator.handleCaptureEnded(.stoppedByUser)
+        if disappearBeforeResult {
+            // Invalidate while the live task is pending. Reopen before the HTTP response.
+            coordinator.handleViewWillDisappear(isCapturing: false)
+            XCTAssertNil(coordinator.activeDictationToken)
+            _ = coordinator.reloadActiveSettings()
+        }
+        await coordinator.processingTask?.value
+        // A failed live request can replace processingTask with a new HTTP task.
+        await coordinator.processingTask?.value
+        return try XCTUnwrap(effect)
+    }
+
+    private static func respond(asr: String, cleanup: String) {
+        MockCloudURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let data = url.path.hasSuffix("/audio/transcriptions")
+                ? Data(asr.utf8) : Data(cleanup.utf8)
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
+        }
+    }
+
+    @MainActor
+    func testSuccessfulEditControl() async throws {
+        try await withFixture(preset: .openAI) { coordinator, _, _ in
+            Self.respond(asr: #"{"text":"翻译成英语"}"#, cleanup: #"{"choices":[{"message":{"content":"Tomorrow"}}]}"#)
+            let effect = try await submit(coordinator, selection: "明天")
+            guard case .insertedText("Tomorrow", false, _, _) = effect else { return XCTFail("\(effect)") }
+        }
+    }
+
+    @MainActor
+    func testUnrecognizedEditPreservesSelection() async throws {
+        try await withFixture(preset: .openAI) { coordinator, _, _ in
+            Self.respond(asr: #"{"text":""}"#, cleanup: #"{"choices":[]}"#)
+            let effect = try await submit(coordinator, selection: "明天")
+            guard case .statusNotice = effect else { return XCTFail("Empty ASR must not edit text. Received \(effect)") }
+        }
+    }
+
+    @MainActor
+    func testEmptyRewriteDoesNotInsertSpokenCommand() async throws {
+        try await withFixture(preset: .openAI) { coordinator, _, _ in
+            Self.respond(asr: #"{"text":"翻译成英语"}"#, cleanup: #"{"choices":[{"message":{"content":""}}]}"#)
+            let effect = try await submit(coordinator, selection: "明天")
+            guard case .statusNotice = effect else { return XCTFail("Empty rewrite must preserve source. Received \(effect)") }
+        }
+    }
+
+    @MainActor
+    func testInvalidatedRecordingCannotAutoSendAfterFallback() async throws {
+        try await withFixture(preset: .dashscopeLiveStream) { coordinator, socket, _ in
+            socket.errorToThrow = URLError(.timedOut)
+            let fallback = #"{"output":{"choices":[{"message":{"content":[{"text":"来自旧输入框"}]}}]}}"#
+            Self.respond(asr: fallback, cleanup: fallback)
+            let effect = try await submit(coordinator, send: true, disappearBeforeResult: true)
+            guard case .blockedByTargetSwitch = effect else { return XCTFail("Old recording produced \(effect)") }
+        }
+    }
+
+    @MainActor
+    func testCustomEndpointHasIndependentSettings() async throws {
+        try await withFixture(preset: .openAI) { coordinator, _, _ in
+            var other = coordinator.activeSettings
+            other.asrBaseURL = "https://b.invalid/v1"
+            let customIsEmpty = coordinator.configStore.resolvedAPIKeys(for: other).asrKey.isEmpty
+            other.applyPreset(.groqFast)
+            let presetIsEmpty = coordinator.configStore.resolvedAPIKeys(for: other).asrKey.isEmpty
+            XCTAssertEqual([customIsEmpty, presetIsEmpty], [true, true], "Expected empty values for B and Groq")
+        }
+    }
+
+    @MainActor
+    func testTwoStageConnectivityDetectsUnavailableASR() async throws {
+        try await withFixture(preset: .groqFast) { coordinator, _, client in
+            MockCloudURLProtocol.handler = { request in
+                let url = try XCTUnwrap(request.url)
+                if url.path.hasSuffix("/audio/transcriptions") { throw URLError(.cannotConnectToHost) }
+                let data = Data(#"{"choices":[{"message":{"content":"OK"}}]}"#.utf8)
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
+            }
+            let settings = coordinator.activeSettings
+            let keys = coordinator.configStore.resolvedAPIKeys(for: settings)
+            do {
+                let message = try await client.testConnectivity(settings: settings, keys: keys)
+                XCTFail("Unreachable ASR reported success. Received \(message)")
+            } catch {
+                // The ASR endpoint is intentionally offline.
+            }
+        }
+    }
+
+    @MainActor
+    func testInvalidatedRecordingWithoutFallbackControl() async throws {
+        try await withFixture(preset: .dashscopeLiveStream) { coordinator, socket, _ in
+            socket.resultToReturn = LiveTranscribeResult(finalText: "来自旧输入框", usage: nil, postStopMs: 10)
+            let effect = try await submit(coordinator, send: true, disappearBeforeResult: true)
+            guard case .blockedByTargetSwitch = effect else { return XCTFail("\(effect)") }
+        }
+    }
+
+    @MainActor
+    func testGeminiWithoutFinalFramePreservesSelection() async throws {
+        // Drive the real parser and timeout locally. No socket is opened.
+        let gemini = GeminiLiveTranscribeSession()
+        gemini.handleIncomingData(Data(#"{"setupComplete":{}}"#.utf8))
+        try await withFixture(preset: .geminiLiveStream, live: gemini) { coordinator, _, _ in
+            let effect = try await submit(coordinator, selection: "明天")
+            guard case .statusNotice = effect else { return XCTFail("No final frame. Received \(effect)") }
+            XCTAssertNotNil(coordinator.failedVault.peekValidMeta(), "Offline fallback must preserve the recording")
+        }
+    }
+
+    @MainActor
+    func testDashScopeDraftAloneCannotAutoSend() async throws {
+        let dash = DashScopeLiveTranscribeSession()
+        dash.handleIncomingData(Data(#"{"header":{"event":"task-started"}}"#.utf8))
+        let draft = #"{"header":{"event":"result-generated"},"payload":{"output":{"sentence":{"sentence_id":1,"text":"其实我","sentence_end":false}}}}"#
+        dash.handleIncomingData(Data(draft.utf8))
+        try await withFixture(preset: .dashscopeLiveStream, live: dash) { coordinator, _, _ in
+            let effect = try await submit(coordinator, send: true)
+            guard case .statusNotice = effect else { return XCTFail("No final frame. Received \(effect)") }
+            XCTAssertNotNil(coordinator.failedVault.peekValidMeta(), "Offline fallback must preserve the recording")
+        }
+    }
+
+    func testBlankCustomAddressMustNotChooseAnotherProvider() throws {
+        var settings = VoketSettings.defaultSettings()
+        settings.applyPreset(.groqFast)
+        ProviderCatalog.applyCompatibleHost(.custom, to: &settings)
+        XCTAssertTrue(settings.asrBaseURL.isEmpty)
+        do {
+            let request = try CloudDictationClient.makeOpenAITranscriptionMultipartRequest(
+                audioData: Data(count: 32), baseURL: settings.asrBaseURL, model: settings.asrModel,
+                apiKey: "fixture-only", vocabulary: [], languageHint: "", timeoutSeconds: 1
+            )
+            XCTFail("Blank custom endpoint unexpectedly resolved to \(request.url?.host ?? "nil")")
+        } catch CloudDictationError.invalidEndpoint {
+            // Expected before creating a network task.
+        }
+    }
+
+    @MainActor
+    func testRetryKeepsExactTrailingEditTarget() async throws {
+        try await withFixture(preset: .geminiLiveStream) { coordinator, _, _ in
+            let suffix = "Hello "
+            coordinator.textContextProvider = { (suffix, 0) }
+            var effect: CoordinatorCompletionEffect?
+            coordinator.onCompletion = { effect = $0 }
+            _ = try XCTUnwrap(coordinator.failedVault.save(
+                pcmData: Data(repeating: 10, count: 32_000), selectedTextForEdit: suffix, errorSummary: "offline"
+            ))
+            let result = #"{"outputs":[{"type":"text","text":"你好"}]}"#
+            Self.respond(asr: result, cleanup: result)
+            XCTAssertTrue(coordinator.retrySavedRecording(fallbackSelectedText: nil, targetKeyboardTypeRawValue: 0))
+            await coordinator.processingTask?.value
+            let value = try XCTUnwrap(effect)
+            guard case .replaceTrailingText(suffix, _, _, _) = value else { return XCTFail("Retry produced \(value)") }
+        }
+    }
+
+    func testDefaultModeSwitchMatchesHostApp() {
+        var keyboard = VoketSettings.defaultSettings()
+        var app = keyboard
+        ProviderCatalog.applyKeyboardModeSwitch(ProviderCatalog.nextKeyboardMode(for: keyboard), to: &keyboard)
+        ProviderCatalog.applyPipelineMode(.twoStage, within: .gemini, to: &app)
+        let keyboardTwoStage = keyboard.enableCleanupInTwoStage
+        let appTwoStage = app.enableCleanupInTwoStage
+        ProviderCatalog.applyKeyboardModeSwitch(ProviderCatalog.nextKeyboardMode(for: keyboard), to: &keyboard)
+        ProviderCatalog.applyPipelineMode(.directMultimodal, within: .gemini, to: &app)
+        XCTAssertEqual(
+            [String(keyboardTwoStage), keyboard.asrModel],
+            [String(appTwoStage), app.asrModel],
+            "Compare two-stage cleanup and then the direct model on fresh settings"
+        )
+    }
+
+    @MainActor
+    func testFailedAudioContextStopsAcquiredTrack() async throws {
+        let html = WebAudioCapturePage.makeHTML()
+        let start = try XCTUnwrap(html.range(of: "<script>")).upperBound
+        let end = try XCTUnwrap(html.range(of: "</script>")).lowerBound
+        // Shadow both resources before loading the production script. No hardware is used.
+        let program = """
+        let stops = 0, requests = 0;
+        const signals = [];
+        const window = { webkit: { messageHandlers: { capture: {
+          postMessage: msg => signals.push(msg.type)
+        } } } };
+        const navigator = { mediaDevices: {
+          async getUserMedia() {
+            requests += 1;
+            return { getTracks: () => [{ stop: () => { stops += 1; } }] };
+          }
+        } };
+        class AudioContext { constructor() { throw new Error('audio unavailable'); } }
+        \(html[start..<end])
+        await window.startCapture();
+        await new Promise(resolve => setTimeout(resolve, 10));
+        return [requests, signals.includes('failed') ? 1 : 0, stops];
+        """
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .nonPersistent()
+        let webView = WKWebView(frame: .zero, configuration: cfg)
+        let result = try await webView.callAsyncJavaScript(program, arguments: [:], in: nil, contentWorld: .page)
+        let counters = try XCTUnwrap(result as? [Int])
+        XCTAssertEqual(counters[1], 1, "Expected a capture failure")
+        XCTAssertEqual(counters[2], counters[0], "Stop every acquired stream on failure")
+    }
 }

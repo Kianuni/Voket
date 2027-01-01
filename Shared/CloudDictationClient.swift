@@ -381,7 +381,12 @@ public struct CloudDictationClient: Sendable {
     }
 
     /// Lightweight connectivity check invoked from the Host App settings screen.
+    /// In Two-Stage mode, verifies BOTH Stage 1 ASR and Stage 2 Cleanup (when enabled) so an unreachable ASR endpoint is never masked.
     public func testConnectivity(settings: VoketSettings, keys: ResolvedAPIKeys) async throws -> String {
+        guard settings.hasValidASREndpoint else {
+            throw CloudDictationError.invalidEndpoint(settings.asrBaseURL.isEmpty ? "URL" : settings.asrBaseURL)
+        }
+
         if settings.pipelineMode == .realtimeStreaming {
             switch settings.asrProvider {
             case .gemini:
@@ -405,26 +410,39 @@ public struct CloudDictationClient: Sendable {
             }
         }
 
-        let targetProvider: CloudProviderKind
-        let targetBaseURL: String
-        let targetModel: String
-        let targetKey: String
-
         if settings.pipelineMode == .directMultimodal && !Self.isDedicatedASRModel(settings.asrModel, provider: settings.asrProvider) {
-            targetProvider = settings.asrProvider
-            targetBaseURL = settings.asrBaseURL
-            targetModel = settings.asrModel
-            targetKey = keys.asrKey
-        } else if settings.enableCleanupInTwoStage && !settings.cleanupModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            targetProvider = settings.effectiveCleanupProvider
-            targetBaseURL = settings.effectiveCleanupBaseURL
-            targetModel = settings.cleanupModel
-            targetKey = keys.cleanupKey
+            let reply = try await polishTranscript(
+                transcript: "Connectivity test, reply with OK only.",
+                provider: settings.asrProvider,
+                baseURL: settings.asrBaseURL,
+                model: settings.asrModel,
+                apiKey: keys.asrKey,
+                systemPrompt: "Reply with OK only and nothing else.",
+                timeoutSeconds: min(settings.timeoutSeconds, 20)
+            )
+            let tokSuffix = reply.usage.map { " · \($0.totalTokens) tok" } ?? ""
+            return VoketL10n.tr("connectivity.llm_ok", settings.asrModel, String(reply.text.prefix(24)), tokSuffix)
+        }
+
+        let silentPCM = Data(count: WAVEncoder.sampleRate) // 0.5s Int16 silence
+        let payload: EncodedAudioPayload
+        let wavData: Data
+        if CloudDictationPipeline.prefersWAVOnly(for: settings) {
+            let wav = WAVEncoder.encodeWAV(pcmData: silentPCM)
+            payload = EncodedAudioPayload(data: wav, mimeType: "audio/wav", fileExtension: "wav", openAIInputAudioFormat: "wav")
+            wavData = wav
         } else {
-            let silentPCM = Data(count: WAVEncoder.sampleRate) // 0.5s Int16 silence
-            let payload = WAVEncoder.encodeCompactUploadPayload(pcmData: silentPCM)
-            let wavData = payload.fileExtension == "wav" ? payload.data : WAVEncoder.encodeWAV(pcmData: silentPCM)
-            _ = try await transcribeAudio(
+            payload = WAVEncoder.encodeCompactUploadPayload(pcmData: silentPCM)
+            wavData = payload.fileExtension == "wav" ? payload.data : WAVEncoder.encodeWAV(pcmData: silentPCM)
+        }
+
+        let cleanupModel = settings.cleanupModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shouldTestCleanup = settings.pipelineMode == .twoStage
+            && settings.enableCleanupInTwoStage
+            && !cleanupModel.isEmpty
+
+        if shouldTestCleanup {
+            async let asrProbe = transcribeAudio(
                 audio: payload,
                 wavFallback: wavData,
                 provider: settings.asrProvider,
@@ -435,20 +453,33 @@ public struct CloudDictationClient: Sendable {
                 languageHint: settings.languageHint,
                 timeoutSeconds: min(settings.timeoutSeconds, 20)
             )
-            return VoketL10n.tr("connectivity.asr_ok", settings.asrModel)
+            async let cleanupProbe = polishTranscript(
+                transcript: "Connectivity test, reply with OK only.",
+                provider: settings.effectiveCleanupProvider,
+                baseURL: settings.effectiveCleanupBaseURL,
+                model: cleanupModel,
+                apiKey: keys.cleanupKey,
+                systemPrompt: "Reply with OK only and nothing else.",
+                timeoutSeconds: min(settings.timeoutSeconds, 20)
+            )
+            _ = try await asrProbe
+            let cleanupReply = try await cleanupProbe
+            let tokSuffix = cleanupReply.usage.map { " · \($0.totalTokens) tok" } ?? ""
+            return VoketL10n.tr("connectivity.twostage_ok", settings.asrModel, cleanupModel, tokSuffix)
         }
 
-        let reply = try await polishTranscript(
-            transcript: "Connectivity test, reply with OK only.",
-            provider: targetProvider,
-            baseURL: targetBaseURL,
-            model: targetModel,
-            apiKey: targetKey,
-            systemPrompt: "Reply with OK only and nothing else.",
+        _ = try await transcribeAudio(
+            audio: payload,
+            wavFallback: wavData,
+            provider: settings.asrProvider,
+            baseURL: settings.asrBaseURL,
+            model: settings.asrModel,
+            apiKey: keys.asrKey,
+            vocabulary: [],
+            languageHint: settings.languageHint,
             timeoutSeconds: min(settings.timeoutSeconds, 20)
         )
-        let tokSuffix = reply.usage.map { " · \($0.totalTokens) tok" } ?? ""
-        return VoketL10n.tr("connectivity.llm_ok", targetModel, String(reply.text.prefix(24)), tokSuffix)
+        return VoketL10n.tr("connectivity.asr_ok", settings.asrModel)
     }
 
     // MARK: - Cross-Provider Routing & Shared Parsers

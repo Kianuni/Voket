@@ -202,11 +202,15 @@ public enum ProviderCatalog {
         case .custom:
             settings.pipelineMode = .twoStage
             settings.asrProvider = .openAICompatible
-            if settings.asrBaseURL.contains("groq.com")
-                || settings.asrBaseURL.contains("mistral.ai")
-                || settings.asrBaseURL.contains("openai.com")
-                || settings.asrBaseURL.contains("siliconflow") {
+            let lower = settings.asrBaseURL.lowercased()
+            if lower.contains("groq.com")
+                || lower.contains("mistral.ai")
+                || lower.contains("openai.com")
+                || lower.contains("siliconflow") {
                 settings.asrBaseURL = ""
+                if settings.shareProviderForCleanup {
+                    settings.cleanupBaseURL = ""
+                }
             }
         }
     }
@@ -222,7 +226,6 @@ public enum ProviderCatalog {
                 settings.asrModel = "gemini-3.5-flash-lite"
             case .twoStage:
                 settings.asrModel = "gemini-transcribe-1"
-                settings.enableCleanupInTwoStage = true
                 if settings.cleanupModel.isEmpty { settings.cleanupModel = "gemini-3.5-flash-lite" }
             }
         case .dashscope:
@@ -233,7 +236,6 @@ public enum ProviderCatalog {
                 settings.asrModel = "qwen3-omni-flash"
             case .twoStage:
                 settings.asrModel = "qwen-audio-4-asr"
-                settings.enableCleanupInTwoStage = true
                 if settings.cleanupModel.isEmpty || settings.cleanupModel.lowercased() == "qwen-turbo" {
                     settings.cleanupModel = "qwen-flash"
                 }
@@ -241,7 +243,7 @@ public enum ProviderCatalog {
         case .siliconFlow:
             settings.pipelineMode = .twoStage
             settings.asrModel = "FunAudioLLM/SenseVoiceSmall"
-            settings.cleanupModel = "Qwen/Qwen2.5-7B-Instruct"
+            if settings.cleanupModel.isEmpty { settings.cleanupModel = "Qwen/Qwen2.5-7B-Instruct" }
         case .otherCompatible:
             if newMode == .directMultimodal {
                 settings.asrModel = "gpt-audio-1.5"
@@ -263,37 +265,16 @@ public enum ProviderCatalog {
         return modes[(idx + 1) % modes.count]
     }
 
-    /// Adjusts model IDs safely when the user switches mode from the keyboard extension.
+    /// Adjusts model IDs identically to the Host App when the user switches mode from the keyboard extension.
     public static func applyKeyboardModeSwitch(_ newMode: PipelineMode, to settings: inout VoketSettings) {
-        settings.pipelineMode = newMode
-        let lowerModel = settings.asrModel.lowercased()
-        switch newMode {
-        case .realtimeStreaming:
-            if settings.asrProvider == .openAICompatible {
-                settings.asrProvider = .gemini
-                settings.asrBaseURL = CloudProviderKind.gemini.defaultBaseURL
-                settings.asrModel = "gemini-transcribe-live-1"
-            } else if settings.asrProvider == .gemini && !lowerModel.contains("live") {
-                settings.asrModel = "gemini-transcribe-live-1"
-            } else if settings.asrProvider == .dashscope && !lowerModel.contains("streaming") && !lowerModel.contains("realtime") {
-                settings.asrModel = "qwen-audio-4-asr-streaming"
-            }
-        case .directMultimodal:
-            if settings.asrProvider == .gemini && lowerModel.contains("live") {
-                settings.asrModel = "gemini-3.5-flash-lite"
-            } else if settings.asrProvider == .dashscope && (lowerModel.contains("streaming") || lowerModel.contains("realtime")) {
-                settings.asrModel = "qwen3-omni-flash"
-            } else if settings.asrProvider == .openAICompatible && settings.asrBaseURL.lowercased().contains("openai.com") {
-                settings.asrModel = "gpt-audio-1.5"
-            }
-        case .twoStage:
-            if settings.asrProvider == .gemini && lowerModel.contains("live") {
-                settings.asrModel = "gemini-transcribe-1"
-            } else if settings.asrProvider == .dashscope && (lowerModel.contains("streaming") || lowerModel.contains("realtime")) {
-                settings.asrModel = "qwen-audio-4-asr"
-            } else if settings.asrProvider == .openAICompatible && (lowerModel.contains("audio-preview") || lowerModel.hasPrefix("gpt-audio")) {
-                settings.asrModel = "gpt-4o-mini-transcribe"
-            }
+        if newMode == .realtimeStreaming && settings.asrProvider == .openAICompatible {
+            settings.asrProvider = .gemini
+            settings.asrBaseURL = CloudProviderKind.gemini.defaultBaseURL
         }
+        let tab = activeVendorTab(for: settings)
+        let host = compatibleHost(for: settings.asrBaseURL)
+        let supported = availableModes(for: tab, compatibleHost: host)
+        let effectiveMode = supported.contains(newMode) ? newMode : (supported.first ?? newMode)
+        applyPipelineMode(effectiveMode, within: tab, to: &settings)
     }
 }

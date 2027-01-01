@@ -25,6 +25,7 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
         var isSessionReady = false
         var isClosed = false
         var isFinishing = false
+        var didReceiveServerFinish = false
 
         var pcmStaging = Data()
         var pendingFrames: [OutboundFrame] = []
@@ -147,6 +148,7 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
             s.isSessionReady = false
             s.isClosed = false
             s.isFinishing = false
+            s.didReceiveServerFinish = false
             s.pcmStaging.removeAll(keepingCapacity: true)
             s.pendingFrames.removeAll(keepingCapacity: true)
             s.indexedSentences.removeAll()
@@ -169,6 +171,7 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
         guard !data.isEmpty else { return }
         let (frames, proto): ([Data], WireProtocol) = state.withLock { s in
             guard !s.isClosed, !s.isFinishing else { return ([], s.wireProtocol) }
+            s.didReceiveServerFinish = false
             s.pcmStaging.append(data)
             var out: [Data] = []
             while s.pcmStaging.count >= chunkTargetBytes {
@@ -184,25 +187,22 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
 
     public func finishAudioAndAwaitFinal(timeoutSeconds: Double = 3.2) async throws -> LiveTranscribeResult {
         let stopStart = ContinuousClock.now
-        let (trailing, alreadyFailed, currentDisplay, proto, activeTaskID): (Data, Error?, String, WireProtocol, String) = state.withLock { s in
+        let (trailing, alreadyFailed, proto, activeTaskID): (Data, Error?, WireProtocol, String) = state.withLock { s in
             s.isFinishing = true
             let rem = s.pcmStaging
             s.pcmStaging.removeAll(keepingCapacity: false)
-            return (rem, s.fatalError, s.combinedTranscript(), s.wireProtocol, s.taskID)
+            return (rem, s.fatalError, s.wireProtocol, s.taskID)
         }
 
         if let alreadyFailed {
             close()
-            if !currentDisplay.isEmpty {
-                return LiveTranscribeResult(finalText: currentDisplay, usage: nil, postStopMs: GeminiLiveTranscribeSession.elapsedMs(since: stopStart))
-            }
             throw alreadyFailed
         }
 
         if !trailing.isEmpty {
             enqueueAudioChunk(trailing, wireProtocol: proto)
         }
-        // Append 100 ms of trailing silence before finish-task / session.finish so server VAD flushes the final syllable promptly
+        // Append 150 ms of trailing silence before finish-task / session.finish so server VAD flushes the final syllable promptly
         let tailSilence = Data(count: Self.tailSilenceBytes)
         for offset in stride(from: 0, to: tailSilence.count, by: chunkTargetBytes) {
             let end = min(offset + chunkTargetBytes, tailSilence.count)
@@ -218,14 +218,18 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
 
         let timeoutTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(timeoutSeconds))
-            self?.resolveFinish(with: nil)
+            guard !Task.isCancelled else { return }
+            self?.resolveFinish(with: CloudDictationError.networkFailure(VoketL10n.tr("error.timeout")))
         }
 
         do {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 let immediate: (Bool, Error?) = state.withLock { s in
                     if s.isClosed {
-                        return (true, s.fatalError)
+                        return (true, s.fatalError ?? CancellationError())
+                    }
+                    if s.didReceiveServerFinish {
+                        return (true, nil)
                     }
                     s.finishContinuation = continuation
                     return (false, nil)
@@ -240,23 +244,24 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
             }
         } catch {
             timeoutTask.cancel()
-            let fallback = state.withLock { s -> String in
-                s.flushActivePartial()
-                return s.combinedTranscript()
-            }
             close()
-            if !fallback.isEmpty {
-                return LiveTranscribeResult(finalText: fallback, usage: nil, postStopMs: GeminiLiveTranscribeSession.elapsedMs(since: stopStart))
-            }
             throw error
         }
 
         timeoutTask.cancel()
-        let finalText = state.withLock { s -> String in
-            s.flushActivePartial()
-            return s.combinedTranscript()
+        let (finalText, didFinish, fatalErr): (String, Bool, Error?) = state.withLock { s in
+            if s.didReceiveServerFinish {
+                s.flushActivePartial()
+            }
+            return (s.combinedTranscript(), s.didReceiveServerFinish, s.fatalError)
         }
         close()
+        if let fatalErr {
+            throw fatalErr
+        }
+        guard didFinish else {
+            throw CloudDictationError.networkFailure(VoketL10n.tr("error.timeout"))
+        }
         return LiveTranscribeResult(
             finalText: finalText.trimmingCharacters(in: .whitespacesAndNewlines),
             usage: nil,
@@ -466,6 +471,7 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
 
             case "task-finished":
                 let (combined, callback): (String, (@Sendable (String, Bool) -> Void)?) = state.withLock { s in
+                    s.didReceiveServerFinish = true
                     s.flushActivePartial()
                     return (s.combinedTranscript(), s.onDisplayTextChanged)
                 }
@@ -529,6 +535,7 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
 
         case "session.finished":
             let (combined, callback): (String, (@Sendable (String, Bool) -> Void)?) = state.withLock { s in
+                s.didReceiveServerFinish = true
                 s.flushActivePartial()
                 return (s.combinedTranscript(), s.onDisplayTextChanged)
             }
@@ -600,7 +607,7 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
         rTask?.cancel()
         task?.cancel(with: .normalClosure, reason: nil)
         sCont?.resume(throwing: CancellationError())
-        fCont?.resume()
+        fCont?.resume(throwing: CancellationError())
     }
 
     // MARK: - Static Wire Builders (Unit-Tested)

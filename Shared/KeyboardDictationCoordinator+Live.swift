@@ -38,13 +38,15 @@ extension KeyboardDictationCoordinator {
                 captured,
                 explicitEditSelection: editSelection,
                 explicitTrailingReplaceTarget: trailingTarget,
-                isAutoFallback: true
+                isAutoFallback: true,
+                inheritedSessionToken: sessionToken
             )
             return
         }
 
         inFlightSnapshotForCancelSave = captured
         inFlightEditSelectionForCancelSave = editSelection
+        inFlightTrailingTargetForCancelSave = trailingTarget
         phase = .processing
         if livePreviewText.isEmpty {
             let key = trailingTarget != nil
@@ -71,6 +73,7 @@ extension KeyboardDictationCoordinator {
                     captured.cleanup()
                 }
                 self.inFlightEditSelectionForCancelSave = nil
+                self.inFlightTrailingTargetForCancelSave = nil
                 self.phase = .idle
                 self.livePreviewText = ""
                 self.onCompletion?(.cancelledToIdle)
@@ -80,6 +83,7 @@ extension KeyboardDictationCoordinator {
                 self.liveSession = nil
                 self.inFlightSnapshotForCancelSave = nil
                 self.inFlightEditSelectionForCancelSave = nil
+                self.inFlightTrailingTargetForCancelSave = nil
                 self.livePreviewText = ""
                 if WAVEncoder.hasAudibleSpeech(captured.data) {
                     self.autoSubmitReturnOnCompletion = autoSubmit
@@ -87,7 +91,8 @@ extension KeyboardDictationCoordinator {
                         captured,
                         explicitEditSelection: editSelection,
                         explicitTrailingReplaceTarget: trailingTarget,
-                        isAutoFallback: true
+                        isAutoFallback: true,
+                        inheritedSessionToken: sessionToken
                     )
                 } else {
                     captured.cleanup()
@@ -99,8 +104,8 @@ extension KeyboardDictationCoordinator {
 
             guard !Task.isCancelled else { return }
 
-            let fallbackPreview = self.livePreviewText.trimmingCharacters(in: .whitespacesAndNewlines)
-            let rawCommandText = result.finalText.isEmpty ? fallbackPreview : result.finalText
+            // Strictly use the server-finalized transcript (never resurrect unconfirmed interim preview drafts).
+            let rawCommandText = result.finalText.trimmingCharacters(in: .whitespacesAndNewlines)
 
             var resolvedText = rawCommandText
             var editMs = 0
@@ -135,6 +140,7 @@ extension KeyboardDictationCoordinator {
                         captured.cleanup()
                     }
                     self.inFlightEditSelectionForCancelSave = nil
+                    self.inFlightTrailingTargetForCancelSave = nil
                     self.phase = .idle
                     self.livePreviewText = ""
                     self.onCompletion?(.cancelledToIdle)
@@ -145,6 +151,7 @@ extension KeyboardDictationCoordinator {
                     self.liveSession = nil
                     self.inFlightSnapshotForCancelSave = nil
                     self.inFlightEditSelectionForCancelSave = nil
+                    self.inFlightTrailingTargetForCancelSave = nil
                     self.livePreviewText = ""
                     self.historyStore.append(
                         DictationHistoryEntry(
@@ -161,6 +168,7 @@ extension KeyboardDictationCoordinator {
                     self.stashFailedRecordingAndNotify(
                         pcm: captured.data,
                         editSelection: editSelection,
+                        trailingTarget: trailingTarget,
                         errorMessage: error.localizedDescription
                     )
                     captured.cleanup()
@@ -176,6 +184,7 @@ extension KeyboardDictationCoordinator {
             self.liveSession = nil
             self.inFlightSnapshotForCancelSave = nil
             self.inFlightEditSelectionForCancelSave = nil
+            self.inFlightTrailingTargetForCancelSave = nil
             captured.cleanup()
             self.phase = .idle
             self.failedVault.clear()
@@ -183,9 +192,14 @@ extension KeyboardDictationCoordinator {
 
             let textCtx = self.textContextProvider?()
             let targetKeyboardType = self.recordingTargetKeyboardTypeRawValue
-            let safety = self.canInsertResult(for: sessionToken)
-            self.activeDictationToken = nil
-            self.recordingTargetKeyboardTypeRawValue = nil
+            let appliedDocID = self.recordingDocumentIdentifier
+            let expectedSel = (trailingTarget == nil) ? editSelection : nil
+            let safety = self.canInsertResult(for: sessionToken, expectedSelection: expectedSel)
+            if self.activeDictationToken == sessionToken {
+                self.activeDictationToken = nil
+                self.recordingTargetKeyboardTypeRawValue = nil
+                self.recordingDocumentIdentifier = nil
+            }
 
             let finalText = self.formatResolvedOutput(
                 resolvedText,
@@ -235,13 +249,147 @@ extension KeyboardDictationCoordinator {
             self.deliverResolvedOutput(
                 finalText: finalText,
                 wasEdit: wasEdit,
+                replacedSelectionText: expectedSel,
                 trailingTarget: trailingTarget,
+                appliedDocumentIdentifier: appliedDocID,
                 autoSubmitRequested: autoSubmit,
                 returnKeyTypeRawValue: textCtx?.returnKeyTypeRawValue,
                 safety: safety,
                 waitSec: Double(truePostStopMs) / 1000.0,
                 usage: totalUsage
             )
+        }
+    }
+
+    // MARK: - Output Formatting, Safe Delivery & Failure Stashing
+
+    func formatResolvedOutput(
+        _ rawText: String,
+        wasEdit: Bool,
+        trailingTarget: String?,
+        settings: VoketSettings,
+        documentContextBeforeInput: String?,
+        targetKeyboardType: Int?,
+        returnKeyTypeRawValue: Int?
+    ) -> String {
+        if let trailingTarget {
+            return LastUtteranceRevisionPolicy.formatReplacement(expectedSuffix: trailingTarget, rewritten: rawText)
+        }
+        return TextContextFormatter.formatForInsertion(
+            rawText,
+            wasEdit: wasEdit,
+            appendTrailingSpaceForLatin: settings.appendTrailingSpaceForLatin,
+            documentContextBeforeInput: documentContextBeforeInput,
+            keyboardTypeRawValue: targetKeyboardType,
+            returnKeyTypeRawValue: returnKeyTypeRawValue
+        )
+    }
+
+    func deliverResolvedOutput(
+        finalText: String,
+        wasEdit: Bool,
+        replacedSelectionText: String? = nil,
+        trailingTarget: String?,
+        appliedDocumentIdentifier: UUID? = nil,
+        autoSubmitRequested: Bool,
+        returnKeyTypeRawValue: Int?,
+        safety: (allowed: Bool, hasWindow: Bool),
+        waitSec: Double,
+        usage: TokenUsage?
+    ) {
+        if !safety.allowed {
+            onCompletion?(.blockedByTargetSwitch(showNoticeIfVisible: safety.hasWindow && !finalText.isEmpty))
+            return
+        }
+        // Empty ASR or empty edit output MUST NEVER delete selected text or the last sentence.
+        guard !finalText.isEmpty else {
+            let key = (wasEdit || trailingTarget != nil)
+                ? "coordinator.status.edit_unchanged"
+                : "coordinator.status.no_text"
+            onCompletion?(.statusNotice(message: VoketL10n.tr(key), isError: false, autoDismissAfter: 2.2))
+            return
+        }
+        if let trailingTarget {
+            lastAppliedDocumentIdentifier = appliedDocumentIdentifier
+            let msg = DictationStatusFormatter.completionMessage(
+                waitSec: waitSec,
+                totalTokens: usage?.totalTokens,
+                wasEdit: true,
+                isLastUtteranceRevision: true,
+                autoSubmitted: false,
+                includeHoldUndoOnboardingHint: false
+            )
+            onCompletion?(
+                .replaceTrailingText(
+                    expectedSuffix: trailingTarget,
+                    replacement: finalText,
+                    statusMessage: msg,
+                    autoDismissAfter: 2.6
+                )
+            )
+            return
+        }
+        let hasActiveSelection = !(targetIdentityProvider?().selectedText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let shouldAutoSubmit = autoSubmitRequested
+            && !wasEdit
+            && AutoSendPolicy.isEligible(returnKeyTypeRawValue: returnKeyTypeRawValue, hasSelection: hasActiveSelection)
+        var showHoldUndoHint = false
+        if shouldAutoSubmit {
+            lastUndoAction = nil
+            lastUndoVerification = nil
+            lastInsertedUtterance = nil
+        } else {
+            lastUndoAction = .deleteInserted(count: finalText.count)
+            lastUndoVerification = KeyboardUndoVerification(
+                expectedInsertedText: finalText,
+                restorePreviousText: replacedSelectionText,
+                documentIdentifier: appliedDocumentIdentifier
+            )
+            lastInsertedUtterance = finalText
+            if !wasEdit {
+                showHoldUndoHint = configStore.consumeHoldUndoHintIfEligible()
+            }
+        }
+        let statusMessage = DictationStatusFormatter.completionMessage(
+            waitSec: waitSec,
+            totalTokens: usage?.totalTokens,
+            wasEdit: wasEdit,
+            isLastUtteranceRevision: false,
+            autoSubmitted: shouldAutoSubmit,
+            includeHoldUndoOnboardingHint: showHoldUndoHint
+        )
+        onCompletion?(
+            .insertedText(
+                text: finalText,
+                autoSubmitReturn: shouldAutoSubmit,
+                statusMessage: statusMessage,
+                autoDismissAfter: showHoldUndoHint ? 3.6 : 2.4
+            )
+        )
+    }
+
+    func stashFailedRecordingAndNotify(
+        pcm: Data,
+        editSelection: String?,
+        trailingTarget: String? = nil,
+        errorMessage: String
+    ) {
+        phase = .idle
+        if let meta = failedVault.save(
+            pcmData: pcm,
+            selectedTextForEdit: editSelection,
+            errorSummary: errorMessage,
+            isTrailingRevision: trailingTarget != nil,
+            expectedTrailingTarget: trailingTarget
+        ) {
+            let secs = max(1, Int(meta.audioSeconds.rounded()))
+            let conciseErr = String(errorMessage.prefix(24))
+            let message = conciseErr.isEmpty
+                ? VoketL10n.tr("coordinator.status.failed_saved", secs)
+                : VoketL10n.tr("coordinator.status.failed_saved_with_detail", secs, conciseErr)
+            onCompletion?(.statusNotice(message: message, isError: true, autoDismissAfter: nil))
+        } else {
+            onCompletion?(.statusNotice(message: errorMessage, isError: true, autoDismissAfter: nil))
         }
     }
 }

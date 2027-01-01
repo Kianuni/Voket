@@ -3,6 +3,15 @@ import Foundation
 // MARK: - OpenAI / Groq / SiliconFlow / Mistral Compatible Multipart ASR, Chat & SSE
 
 extension CloudDictationClient {
+    /// Strictly validates an OpenAI-compatible base URL and never silently falls back to another provider when blank.
+    static func validatedOpenAICompatibleBaseURL(_ raw: String) throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard CloudProviderKind.normalizedHostPort(from: trimmed) != nil else {
+            throw CloudDictationError.invalidEndpoint(trimmed.isEmpty ? "URL" : trimmed)
+        }
+        return trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
+    }
+
     static func makeOpenAITranscriptionMultipartRequest(
         audioData: Data,
         fileExtension: String = "wav",
@@ -14,7 +23,7 @@ extension CloudDictationClient {
         languageHint: String,
         timeoutSeconds: Double
     ) throws -> URLRequest {
-        let base = normalizedBaseURL(baseURL, fallback: CloudProviderKind.openAICompatible.defaultBaseURL)
+        let base = try validatedOpenAICompatibleBaseURL(baseURL)
         let urlString = base.hasSuffix("/audio/transcriptions") ? base : "\(base)/audio/transcriptions"
         guard let url = URL(string: urlString) else {
             throw CloudDictationError.invalidEndpoint(urlString)
@@ -68,7 +77,7 @@ extension CloudDictationClient {
         streamSSE: Bool = false,
         timeoutSeconds: Double
     ) throws -> URLRequest {
-        let base = normalizedBaseURL(baseURL, fallback: CloudProviderKind.openAICompatible.defaultBaseURL)
+        let base = try validatedOpenAICompatibleBaseURL(baseURL)
         let urlString = base.hasSuffix("/chat/completions") ? base : "\(base)/chat/completions"
         guard let url = URL(string: urlString) else {
             throw CloudDictationError.invalidEndpoint(urlString)
@@ -132,7 +141,7 @@ extension CloudDictationClient {
         streamSSE: Bool = false,
         timeoutSeconds: Double
     ) throws -> URLRequest {
-        let base = normalizedBaseURL(baseURL, fallback: CloudProviderKind.openAICompatible.defaultBaseURL)
+        let base = try validatedOpenAICompatibleBaseURL(baseURL)
         let urlString = base.hasSuffix("/chat/completions") ? base : "\(base)/chat/completions"
         guard let url = URL(string: urlString) else {
             throw CloudDictationError.invalidEndpoint(urlString)

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Kianuni/Voket/releases/download/v1.2.1/Voket-v1.2.1-unsigned.ipa"><img src="docs/download-ipa-zh.svg" width="268" height="46" alt="下载 Voket 1.2.1 自签名 IPA"></a><br>
+  <a href="https://github.com/Kianuni/Voket/releases/download/v1.2.2/Voket-v1.2.2-unsigned.ipa"><img src="docs/download-ipa-zh.svg" width="268" height="46" alt="下载 Voket 1.2.2 自签名 IPA"></a><br>
   <sub>iOS 18+ · iPhone · 无签名 arm64 IPA 供自签名安装 · <a href="#快速开始">安装说明</a></sub>
 </p>
 
@@ -28,7 +28,7 @@ Voket 是一个面向个人 iPhone 的开源语音输入法，在 iOS 键盘扩�
 
 ### 方式一：下载无签名 IPA 自签名安装
 
-1. 前往 [Releases](https://github.com/Kianuni/Voket/releases/tag/v1.2.1) 下载 `Voket-v1.2.1-unsigned.ipa`。
+1. 前往 [Releases](https://github.com/Kianuni/Voket/releases/tag/v1.2.2) 下载 `Voket-v1.2.2-unsigned.ipa`。
 2. 使用支持 App Group 权限的证书或工具重签安装（如个人 Apple 开发者证书、付费自签证书配合 Feather / ESign / Sideloadly，或 TrollStore）。注意 7 天免费 Apple ID 会被 iOS 剥离 App Group，导致宿主 App 与键盘扩展无法共享配置。
 3. Voket 运行时会自动从 `embedded.mobileprovision` 读取当前签名的 App Group 与 Keychain 组，重签修改 Bundle ID 或 Team ID 后无需手改 `Info.plist`。
 
@@ -40,8 +40,11 @@ Voket 是一个面向个人 iPhone 的开源语音输入法，在 iOS 键盘扩�
    ```
 2. 在 `Config/LocalSigning.xcconfig` 中填写你的 `DEVELOPMENT_TEAM` 和唯一的 `VOKET_BUNDLE_PREFIX`（如 `com.yourname`）。
 3. 用 Xcode 16+ 打开 `Voket.xcodeproj`（如修改了 `project.yml` 可先执行 `xcodegen generate`），选择 `Voket` scheme 安装到你的 iPhone。
-4. 在 `系统设置 -> 通用 -> 键盘 -> 键盘 -> 添加新键盘` 中添加 **Voket**，并开启 **允许完全访问**。
-5. 打开 **Voket** 授予麦克风权限，选择服务商并填入 API Key，点击「测试」后即可在任意输入框使用。
+
+### 首次启用（两种安装方式均需执行）
+
+1. 在 `系统设置 -> 通用 -> 键盘 -> 键盘 -> 添加新键盘` 中添加 **Voket**，并开启 **允许完全访问**。
+2. 打开 **Voket** 授予麦克风权限，选择服务商并填入 API Key，点击「测试」后即可在支持第三方键盘的输入框中使用。
 
 ## 核心能力
 
@@ -58,7 +61,7 @@ Voket 是一个面向个人 iPhone 的开源语音输入法，在 iOS 键盘扩�
 | --- | --- |
 | 录音与转写文本 | 由你的 iPhone 直连发往你自己选择的云端 API，全程使用不落盘缓存、无 Cookie 且禁止 3xx 重定向的临时会话。 |
 | API Key | 按服务商与接口域名分槽保存在本机 iOS Keychain 中，仅在 Voket 宿主 App 与键盘扩展间共享。 |
-| 历史与失败录音 | 仅保存在本机 App Group 容器内（明细保留最近 25 条；失败暂存录音在重发成功、下次成功或满 15 分钟后自动删除）。 |
+| 历史与失败录音 | 仅保存在本机 App Group 容器内（明细保留最近 25 条；最近一次失败录音及改写时选中的原文可在 15 分钟内重试，会在下次听写成功、过期后的下次 App/键盘检查时清理，也可在「历史与用量」页立即手动清除）。 |
 | 中转服务器与统计 | 无。Voket 不包含自有后端服务器、统计 SDK，也不内置任何 API Key。 |
 
 ## 支持的服务商与模型

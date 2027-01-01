@@ -320,19 +320,50 @@ public enum WebAudioCapturePage {
             }
           };
 
+          const stopTracks = s => {
+            if (!s || !s.getTracks) return;
+            s.getTracks().forEach(track => {
+              track.onended = null;
+              try { track.stop(); } catch (_) {}
+            });
+          };
+          const trackAudioStream = promise => promise.then(s => {
+            if (stopping) {
+              stopTracks(s);
+              return null;
+            }
+            stream = s;
+            return s;
+          });
+          const trackAudioContext = promise => promise.then(c => {
+            if (stopping) {
+              if (c && c.state === 'running') c.suspend().catch(() => {});
+              return null;
+            }
+            context = c;
+            return c;
+          });
+
           try {
             const [mediaStream, warmCtx] = await Promise.all([
-              acquireMicStream(audioSession),
-              ensureWarmAudioContext(),
+              trackAudioStream(acquireMicStream(audioSession)),
+              trackAudioContext(ensureWarmAudioContext()),
             ]);
+            if (stopping || !mediaStream || !warmCtx) {
+              stopTracks(mediaStream);
+              return;
+            }
             stream = mediaStream;
             context = warmCtx;
-            if (stopping) { stream.getTracks().forEach(track => track.stop()); return; }
             const track = stream.getAudioTracks()[0];
             const trackRate = (track && track.getSettings) ? (track.getSettings().sampleRate || 0) : 0;
             if (trackRate > 0 && Math.abs(context.sampleRate - trackRate) > 100) {
-              context = await ensureWarmAudioContext(trackRate);
-              if (stopping) { stream.getTracks().forEach(t => t.stop()); return; }
+              const rateCtx = await trackAudioContext(ensureWarmAudioContext(trackRate));
+              if (stopping || !rateCtx) {
+                cleanup(false);
+                return;
+              }
+              context = rateCtx;
             }
             track.onended = () => interrupted('track-ended');
 

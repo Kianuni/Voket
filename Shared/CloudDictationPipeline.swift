@@ -125,7 +125,11 @@ public struct CloudDictationPipeline: Sendable {
                         cleanupMs = Self.elapsedMs(since: cleanupStart)
                         cleanupModelUsed = Self.resolvedSpeakToEditModel(for: settings)
                         cleanupUsage = edited.usage
-                        finalText = Self.postProcessOutput(edited.text.isEmpty ? rawText : edited.text)
+                        let rewritten = Self.postProcessOutput(edited.text)
+                        guard !rewritten.isEmpty else {
+                            throw CloudDictationError.emptyResponse
+                        }
+                        finalText = rewritten
                         usage = TokenUsage.combine(asrResponse.usage, edited.usage)
                     } else {
                         cleanupMs = 0
@@ -196,7 +200,11 @@ public struct CloudDictationPipeline: Sendable {
                     cleanupMs = Self.elapsedMs(since: cleanupStart)
                     cleanupModelUsed = Self.resolvedSpeakToEditModel(for: settings)
                     cleanupUsage = edited.usage
-                    finalText = Self.postProcessOutput(edited.text.isEmpty ? rawText : edited.text)
+                    let rewritten = Self.postProcessOutput(edited.text)
+                    guard !rewritten.isEmpty else {
+                        throw CloudDictationError.emptyResponse
+                    }
+                    finalText = rewritten
                     usage = TokenUsage.combine(response.usage, edited.usage)
                 } else {
                     cleanupMs = 0
@@ -250,11 +258,23 @@ public struct CloudDictationPipeline: Sendable {
                         model: resolvedCleanupModel
                     )
                     cleanupUsage = cleanupResponse.usage
-                    finalText = Self.postProcessOutput(cleanupResponse.text.isEmpty ? rawText : cleanupResponse.text)
+                    let cleaned = Self.postProcessOutput(cleanupResponse.text)
+                    if !editTarget.isEmpty {
+                        // Speak-to-Edit MUST never fall back to inserting the raw spoken edit command over selected text
+                        guard !cleaned.isEmpty else {
+                            throw CloudDictationError.emptyResponse
+                        }
+                        finalText = cleaned
+                    } else {
+                        finalText = cleaned.isEmpty ? Self.postProcessOutput(rawText) : cleaned
+                    }
                     usage = TokenUsage.combine(asrResponse.usage, cleanupResponse.usage)
                 } else {
+                    if !editTarget.isEmpty && !rawText.isEmpty {
+                        throw CloudDictationError.emptyResponse
+                    }
                     cleanupMs = 0
-                    finalText = Self.postProcessOutput(rawText)
+                    finalText = editTarget.isEmpty ? Self.postProcessOutput(rawText) : ""
                     usage = asrResponse.usage
                 }
             }
@@ -350,7 +370,11 @@ public struct CloudDictationPipeline: Sendable {
             systemPrompt: prompt,
             timeoutSeconds: settings.timeoutSeconds
         )
-        return CloudTextResponse(text: Self.postProcessOutput(response.text), usage: response.usage)
+        let cleaned = Self.postProcessOutput(response.text)
+        guard !cleaned.isEmpty else {
+            throw CloudDictationError.emptyResponse
+        }
+        return CloudTextResponse(text: cleaned, usage: response.usage)
     }
 
     public static func resolvedSpeakToEditModel(for settings: VoketSettings) -> String {

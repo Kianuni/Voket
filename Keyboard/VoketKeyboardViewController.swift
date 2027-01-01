@@ -106,6 +106,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         globeTopButton.isHidden = !needsInputModeSwitchKey
         if coordinator.phase == .idle {
             updateIdleHint()
+            updateUtilityButtons()
         }
     }
 
@@ -161,6 +162,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         }
         if coordinator.phase == .idle {
             updateIdleHint()
+            updateUtilityButtons()
         }
     }
 
@@ -197,6 +199,16 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             return (
                 documentContextBeforeInput: self.textDocumentProxy.documentContextBeforeInput,
                 returnKeyTypeRawValue: self.textDocumentProxy.returnKeyType?.rawValue
+            )
+        }
+
+        coordinator.targetIdentityProvider = { [weak self] in
+            guard let self else {
+                return (documentIdentifier: nil, selectedText: nil)
+            }
+            return (
+                documentIdentifier: self.textDocumentProxy.documentIdentifier,
+                selectedText: self.currentSelectedText()
             )
         }
 
@@ -269,15 +281,15 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                 self.updateUI(statusMessage: statusMessage, isError: false, animated: true, autoDismissAfter: autoDismissAfter)
 
             case .replaceTrailingText(let expectedSuffix, let replacement, let statusMessage, let autoDismissAfter):
-                let before = self.textDocumentProxy.documentContextBeforeInput ?? ""
-                if before.hasSuffix(expectedSuffix) {
-                    for _ in 0..<expectedSuffix.count {
-                        self.textDocumentProxy.deleteBackward()
-                    }
+                if self.deleteVerifiedSuffix(expectedSuffix) {
                     if !replacement.isEmpty {
                         self.textDocumentProxy.insertText(replacement)
                     }
-                    self.coordinator.recordTrailingReplacementApplied(newText: replacement, replacedSuffix: expectedSuffix)
+                    self.coordinator.recordTrailingReplacementApplied(
+                        newText: replacement,
+                        replacedSuffix: expectedSuffix,
+                        documentIdentifier: self.textDocumentProxy.documentIdentifier
+                    )
                     self.notificationHaptic.notificationOccurred(.success)
                     self.updateUI(statusMessage: statusMessage, isError: false, animated: true, autoDismissAfter: autoDismissAfter)
                 } else {
@@ -400,6 +412,12 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             return
         }
 
+        guard settings.hasValidASREndpoint else {
+            notificationHaptic.notificationOccurred(.warning)
+            updateUI(statusMessage: VoketL10n.tr("keyboard.error.missing_endpoint"), isError: true, animated: false)
+            return
+        }
+
         let keys = coordinator.configStore.resolvedAPIKeys(for: settings)
         guard !keys.asrKey.isEmpty else {
             notificationHaptic.notificationOccurred(.warning)
@@ -439,18 +457,64 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
 
     // MARK: - Bottom Dock Actions
 
+    /// Deletes `expectedSuffix` only when the live text immediately before the caret matches verbatim,
+    /// safely handling both standard grapheme clusters and multi-scalar ZWJ emoji sequences.
+    @discardableResult
+    func deleteVerifiedSuffix(_ expectedSuffix: String) -> Bool {
+        guard !expectedSuffix.isEmpty else { return true }
+        guard let before = textDocumentProxy.documentContextBeforeInput,
+              before.hasSuffix(expectedSuffix)
+        else {
+            return false
+        }
+        let targetPrefix = String(before.dropLast(expectedSuffix.count))
+        let maxSteps = max(expectedSuffix.count, expectedSuffix.unicodeScalars.count)
+        for _ in 0..<expectedSuffix.count {
+            textDocumentProxy.deleteBackward()
+        }
+        var extraSteps = expectedSuffix.count
+        while extraSteps < maxSteps,
+              let nowBefore = textDocumentProxy.documentContextBeforeInput,
+              nowBefore.count > targetPrefix.count,
+              nowBefore.hasPrefix(targetPrefix) {
+            textDocumentProxy.deleteBackward()
+            extraSteps += 1
+        }
+        return true
+    }
+
     @objc func undoTapped() {
-        guard let action = coordinator.consumeUndo() else { return }
-        impactLight.impactOccurred()
-        switch action {
-        case .deleteInserted(let count):
-            for _ in 0..<count {
-                textDocumentProxy.deleteBackward()
+        guard let command = coordinator.consumeVerifiedUndo(
+            documentContextBeforeInput: textDocumentProxy.documentContextBeforeInput,
+            selectedText: currentSelectedText(),
+            currentDocumentIdentifier: textDocumentProxy.documentIdentifier
+        ) else { return }
+
+        switch command {
+        case .deleteText(let expectedSuffix):
+            if deleteVerifiedSuffix(expectedSuffix) {
+                impactLight.impactOccurred()
+                updateUI(statusMessage: VoketL10n.tr("keyboard.status.undone"), animated: true, autoDismissAfter: 2.0)
+            } else {
+                notificationHaptic.notificationOccurred(.warning)
+                updateUI(statusMessage: VoketL10n.tr("keyboard.status.undo_cursor_moved"), isError: false, animated: true, autoDismissAfter: 2.4)
             }
-            updateUI(statusMessage: VoketL10n.tr("keyboard.status.undone"), animated: true, autoDismissAfter: 2.0)
-        case .restoreCleared(let text):
+        case .replaceText(let expectedSuffix, let restoreText):
+            if deleteVerifiedSuffix(expectedSuffix) {
+                textDocumentProxy.insertText(restoreText)
+                impactLight.impactOccurred()
+                updateUI(statusMessage: VoketL10n.tr("keyboard.status.restored_original"), animated: true, autoDismissAfter: 2.2)
+            } else {
+                notificationHaptic.notificationOccurred(.warning)
+                updateUI(statusMessage: VoketL10n.tr("keyboard.status.undo_cursor_moved"), isError: false, animated: true, autoDismissAfter: 2.4)
+            }
+        case .insertText(let text):
+            impactLight.impactOccurred()
             textDocumentProxy.insertText(text)
             updateUI(statusMessage: VoketL10n.tr("keyboard.status.restored"), animated: true, autoDismissAfter: 2.0)
+        case .contextMismatch:
+            notificationHaptic.notificationOccurred(.warning)
+            updateUI(statusMessage: VoketL10n.tr("keyboard.status.undo_cursor_moved"), isError: false, animated: true, autoDismissAfter: 2.4)
         }
     }
 
@@ -601,7 +665,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         guard !fullCleared.isEmpty else { return }
 
         impactMedium.impactOccurred()
-        coordinator.recordClearAllUndo(fullCleared)
+        coordinator.recordClearAllUndo(fullCleared, documentIdentifier: textDocumentProxy.documentIdentifier)
         updateUI(statusMessage: VoketL10n.tr("keyboard.status.cleared_before_cursor"), isError: false, animated: true, autoDismissAfter: 3.4)
     }
 

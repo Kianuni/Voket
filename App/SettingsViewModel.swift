@@ -51,7 +51,7 @@ final class SettingsViewModel {
     }
 
     var isReadyToDictate: Bool {
-        micPermission == .granted && hasAPIKey
+        micPermission == .granted && settings.hasValidASREndpoint && hasAPIKey
     }
 
     var keyPlaceholder: String {
@@ -75,12 +75,14 @@ final class SettingsViewModel {
         case .siliconFlow:
             return !store.apiKey(for: .openAICompatible, baseURL: "https://api.siliconflow.cn/v1").isEmpty
         case .otherCompatible:
-            let candidates = [
+            var candidates = [
                 "https://api.groq.com/openai/v1",
                 "https://api.mistral.ai/v1",
                 "https://api.openai.com/v1",
-                settings.asrBaseURL,
             ]
+            if CloudProviderKind.normalizedHostPort(from: settings.asrBaseURL) != nil {
+                candidates.append(settings.asrBaseURL)
+            }
             return candidates.contains { !store.apiKey(for: .openAICompatible, baseURL: $0).isEmpty }
         }
     }
@@ -97,6 +99,8 @@ final class SettingsViewModel {
         micPermission = AVAudioApplication.shared.recordPermission
         history = historyStore.loadEntries()
         historyTotals = historyStore.loadTotals()
+        // Proactively purge any expired cached failed recording when the host app opens
+        _ = FailedDictationVault.shared.peekValidMeta()
     }
 
     func persistSettings() {
@@ -111,9 +115,10 @@ final class SettingsViewModel {
     }
 
     func syncCleanupKey() {
-        let override = store.cleanupOverrideAPIKey()
+        let baseURL = settings.effectiveCleanupBaseURL
+        let override = store.cleanupOverrideAPIKey(for: settings.cleanupProvider, baseURL: baseURL)
         cleanupAPIKey = override.isEmpty
-            ? store.apiKey(for: settings.cleanupProvider, baseURL: settings.effectiveCleanupBaseURL)
+            ? store.apiKey(for: settings.cleanupProvider, baseURL: baseURL)
             : override
     }
 
@@ -129,7 +134,11 @@ final class SettingsViewModel {
     }
 
     func saveCleanupOverrideAPIKey(_ raw: String) {
-        store.setCleanupOverrideAPIKey(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+        store.setCleanupOverrideAPIKey(
+            raw.trimmingCharacters(in: .whitespacesAndNewlines),
+            for: settings.cleanupProvider,
+            baseURL: settings.effectiveCleanupBaseURL
+        )
     }
 
     func selectVendorTab(_ tab: VendorTab) {

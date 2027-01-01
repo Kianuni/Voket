@@ -5,6 +5,7 @@ struct HistoryDetailView: View {
     @Binding var history: [DictationHistoryEntry]
     let historyStore: DictationHistoryStore
     @State private var totals: CumulativeUsageTotals = .zero
+    @State private var pendingFailedMeta: FailedDictationMeta?
     @State private var showClearConfirm = false
 
     var body: some View {
@@ -91,6 +92,18 @@ struct HistoryDetailView: View {
                 }
             }
 
+            if let failedMeta = pendingFailedMeta {
+                Section {
+                    Button(
+                        VoketL10n.tr("history.pending_failed_clear", max(1, Int(failedMeta.audioSeconds.rounded()))),
+                        role: .destructive
+                    ) {
+                        FailedDictationVault.shared.clear()
+                        pendingFailedMeta = nil
+                    }
+                }
+            }
+
             if !history.isEmpty || totals.recordCount > 0 {
                 Section {
                     Button(VoketL10n.tr("history.clear_button"), role: .destructive) {
@@ -103,8 +116,10 @@ struct HistoryDetailView: View {
         .confirmationDialog(VoketL10n.tr("history.clear_confirm_title"), isPresented: $showClearConfirm, titleVisibility: .visible) {
             Button(VoketL10n.tr("history.clear_button"), role: .destructive) {
                 historyStore.clear()
+                FailedDictationVault.shared.clear()
                 history = []
                 totals = .zero
+                pendingFailedMeta = nil
             }
             Button(VoketL10n.tr("history.cancel"), role: .cancel) {}
         }
@@ -123,6 +138,7 @@ struct HistoryDetailView: View {
     private func refreshData() {
         history = historyStore.loadEntries()
         totals = historyStore.loadTotals()
+        pendingFailedMeta = FailedDictationVault.shared.peekValidMeta()
     }
 
     private func formatDuration(_ seconds: Double) -> String {

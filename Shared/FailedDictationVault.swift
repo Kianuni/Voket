@@ -7,17 +7,25 @@ public struct FailedDictationMeta: Codable, Equatable, Sendable {
     public let audioSeconds: Double
     public let selectedTextForEdit: String?
     public let errorSummary: String
+    /// When `true`, the failed recording was a selection-free Hold-Undo revision of `expectedTrailingTarget`.
+    public let isTrailingRevision: Bool?
+    /// Exact verbatim edit target (preserving boundary spaces such as `"Hello "`) for suffix verification on retry.
+    public let expectedTrailingTarget: String?
 
     public init(
         timestamp: Date = Date(),
         audioSeconds: Double,
         selectedTextForEdit: String?,
-        errorSummary: String
+        errorSummary: String,
+        isTrailingRevision: Bool? = nil,
+        expectedTrailingTarget: String? = nil
     ) {
         self.timestamp = timestamp
         self.audioSeconds = audioSeconds
         self.selectedTextForEdit = selectedTextForEdit
         self.errorSummary = errorSummary
+        self.isTrailingRevision = isTrailingRevision
+        self.expectedTrailingTarget = expectedTrailingTarget
     }
 }
 
@@ -56,6 +64,8 @@ public final class FailedDictationVault: Sendable {
         pcmData: Data,
         selectedTextForEdit: String?,
         errorSummary: String,
+        isTrailingRevision: Bool = false,
+        expectedTrailingTarget: String? = nil,
         now: Date = Date()
     ) -> FailedDictationMeta? {
         guard WAVEncoder.hasAudibleSpeech(pcmData) else { return nil }
@@ -69,11 +79,22 @@ public final class FailedDictationVault: Sendable {
             try fm.createDirectory(at: directoryURL, withIntermediateDirectories: true)
             try pcmData.write(to: pcmURL, options: writeOptions)
             let trimmedEdit = selectedTextForEdit?.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Keep trimmed text for prompt clarity while preserving verbatim boundary spaces (e.g. "Hello ")
+            // in `expectedTrailingTarget` so trailing-utterance retry suffix matching never drifts.
+            let rawVerbatim = expectedTrailingTarget ?? selectedTextForEdit
+            let preservedTarget: String? = {
+                guard let raw = rawVerbatim,
+                      !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                else { return nil }
+                return raw
+            }()
             let meta = FailedDictationMeta(
                 timestamp: now,
                 audioSeconds: WAVEncoder.durationSeconds(pcmByteCount: pcmData.count),
                 selectedTextForEdit: (trimmedEdit?.isEmpty == false) ? trimmedEdit : nil,
-                errorSummary: errorSummary
+                errorSummary: errorSummary,
+                isTrailingRevision: isTrailingRevision ? true : nil,
+                expectedTrailingTarget: preservedTarget
             )
             let encoded = try JSONEncoder().encode(meta)
             try encoded.write(to: metaURL, options: writeOptions)

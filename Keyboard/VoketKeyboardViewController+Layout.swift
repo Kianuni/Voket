@@ -469,6 +469,8 @@ extension VoketKeyboardViewController {
             updateUI(statusMessage: VoketL10n.tr("keyboard.error.full_access"), isError: true, animated: false)
         } else if AVAudioApplication.shared.recordPermission != .granted {
             updateUI(statusMessage: VoketL10n.tr("keyboard.error.mic_permission"), isError: true, animated: false)
+        } else if !settings.hasValidASREndpoint {
+            updateUI(statusMessage: VoketL10n.tr("keyboard.error.missing_endpoint"), isError: true, animated: false)
         } else if coordinator.configStore.resolvedAPIKeys(for: settings).asrKey.isEmpty {
             updateUI(statusMessage: VoketL10n.tr("keyboard.error.missing_key", settings.asrShortVendorName), isError: true, animated: false)
         } else if let pendingMeta = coordinator.failedVault.peekValidMeta() {
@@ -647,9 +649,14 @@ extension VoketKeyboardViewController {
     func updateUtilityButtons() {
         let isIdle = (coordinator.phase == .idle)
         if !isHoldingUndoToRevise {
-            undoButton.isEnabled = isIdle && !isTrackpadMode && coordinator.lastUndoAction != nil
+            let canUndo = isIdle && !isTrackpadMode && coordinator.canExecuteUndo(
+                documentContextBeforeInput: textDocumentProxy.documentContextBeforeInput,
+                selectedText: currentSelectedText(),
+                currentDocumentIdentifier: textDocumentProxy.documentIdentifier
+            )
+            undoButton.isEnabled = canUndo
             if isIdle && !isTrackpadMode {
-                undoButton.alpha = undoButton.isEnabled ? 1.0 : 0.38
+                undoButton.alpha = canUndo ? 1.0 : 0.38
             }
         }
 

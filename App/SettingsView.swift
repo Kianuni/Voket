@@ -49,6 +49,9 @@ struct SettingsView: View {
             .onChange(of: vm.settings.cleanupProvider) { _, _ in
                 vm.syncCleanupKey()
             }
+            .onChange(of: vm.settings.cleanupBaseURL) { _, _ in
+                vm.syncCleanupKey()
+            }
         }
         .tint(.primary)
     }
@@ -78,7 +81,11 @@ struct SettingsView: View {
                 Text(
                     vm.isReadyToDictate
                         ? VoketL10n.tr("app.status.ready")
-                        : (vm.micPermission != .granted ? VoketL10n.tr("app.status.mic_needed") : VoketL10n.tr("app.status.key_needed"))
+                        : (vm.micPermission != .granted
+                            ? VoketL10n.tr("app.status.mic_needed")
+                            : (!vm.settings.hasValidASREndpoint
+                                ? VoketL10n.tr("app.status.url_needed")
+                                : VoketL10n.tr("app.status.key_needed")))
                 )
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
@@ -231,6 +238,12 @@ struct SettingsView: View {
                     .font(.system(.caption, design: .monospaced))
                     .padding(10)
                     .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                if let host = self.vm.settings.resolvedASREndpointHost {
+                    Text(VoketL10n.tr("app.endpoint.host_hint", host))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                }
             }
         }
     }
@@ -402,8 +415,8 @@ struct SettingsView: View {
             .foregroundStyle(Color(.systemBackground))
         }
         .buttonStyle(.plain)
-        .disabled(vm.isTestingConnection || !vm.hasAPIKey)
-        .opacity(vm.hasAPIKey ? 1.0 : 0.45)
+        .disabled(vm.isTestingConnection || !vm.hasAPIKey || !vm.settings.hasValidASREndpoint)
+        .opacity((vm.hasAPIKey && vm.settings.hasValidASREndpoint) ? 1.0 : 0.45)
     }
 
     @ViewBuilder
@@ -541,6 +554,12 @@ struct SettingsView: View {
                                 .font(.system(.caption, design: .monospaced))
                                 .padding(8)
                                 .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                            if let cleanupHost = self.vm.settings.resolvedCleanupEndpointHost {
+                                Text(VoketL10n.tr("app.endpoint.host_hint", cleanupHost))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
 
                             SecureField(VoketL10n.tr("app.advanced.cleanup_key_placeholder"), text: vm.cleanupAPIKey)
                                 .textInputAutocapitalization(.never)

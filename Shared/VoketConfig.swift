@@ -35,24 +35,87 @@ public enum CloudProviderKind: String, Codable, CaseIterable, Identifiable, Send
         "api_key_\(rawValue)"
     }
 
-    /// Host-isolated Keychain slot so switching between SiliconFlow, Groq, Mistral, and OpenAI never overwrites saved keys.
+    /// Extracts a normalized `host` (or `host:port` for non-default ports) from an HTTP(S) URL.
+    public static func normalizedHostPort(from rawBaseURL: String) -> String? {
+        let trimmed = rawBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let comps = URLComponents(string: trimmed),
+              let scheme = comps.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = comps.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !host.isEmpty
+        else {
+            return nil
+        }
+        if let port = comps.port {
+            let isDefaultPort = (scheme == "https" && port == 443) || (scheme == "http" && port == 80)
+            return isDefaultPort ? host : "\(host):\(port)"
+        }
+        return host
+    }
+
+    /// Host-and-port-isolated Keychain slot so custom endpoints never share credentials with other custom hosts or presets.
+    /// Returns an empty string when `openAICompatible` has a blank/invalid URL so credentials can never bind to a shared slot.
     public func keychainAccount(forBaseURL baseURL: String) -> String {
-        guard self == .openAICompatible else { return keychainAccount }
-        let lower = baseURL.lowercased()
-        if lower.contains("siliconflow") { return "api_key_siliconflow" }
-        if lower.contains("groq.com") { return "api_key_groq" }
-        if lower.contains("mistral.ai") { return "api_key_mistral" }
-        if lower.contains("openai.com") { return "api_key_openai_official" }
-        return keychainAccount
+        switch self {
+        case .dashscope:
+            let trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { return keychainAccount }
+            let normalized = CloudDictationClient.normalizedDashScopeBaseURL(trimmed)
+            guard let hostPort = Self.normalizedHostPort(from: normalized) else { return "" }
+            let hostOnly = hostPort.components(separatedBy: ":").first ?? hostPort
+            if hostOnly == "dashscope.aliyuncs.com"
+                || hostOnly == "dashscope-intl.aliyuncs.com"
+                || hostOnly.hasSuffix(".aliyuncs.com") {
+                return keychainAccount
+            }
+            return "api_key_dashscope_host_\(hostPort)"
+
+        case .gemini:
+            let trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { return keychainAccount }
+            guard let hostPort = Self.normalizedHostPort(from: trimmed) else { return "" }
+            if hostPort == "generativelanguage.googleapis.com" {
+                return keychainAccount
+            }
+            return "api_key_gemini_host_\(hostPort)"
+
+        case .openAICompatible:
+            guard let hostPort = Self.normalizedHostPort(from: baseURL) else {
+                return ""
+            }
+            let hostOnly = hostPort.components(separatedBy: ":").first ?? hostPort
+            if hostOnly == "api.siliconflow.cn" || hostOnly == "api.siliconflow.com" || hostOnly.hasSuffix(".siliconflow.cn") {
+                return "api_key_siliconflow"
+            }
+            if hostOnly == "api.groq.com" || hostOnly.hasSuffix(".groq.com") {
+                return "api_key_groq"
+            }
+            if hostOnly == "api.mistral.ai" || hostOnly.hasSuffix(".mistral.ai") {
+                return "api_key_mistral"
+            }
+            if hostOnly == "api.openai.com" {
+                return "api_key_openai_official"
+            }
+            return "api_key_openai_host_\(hostPort)"
+        }
+    }
+
+    public func cleanupOverrideKeychainAccount(forBaseURL baseURL: String) -> String {
+        let baseSlot = keychainAccount(forBaseURL: baseURL)
+        guard !baseSlot.isEmpty else { return "" }
+        return "api_key_cleanup_\(baseSlot)"
     }
 
     public func shortName(forBaseURL baseURL: String) -> String {
         guard self == .openAICompatible else { return shortName }
-        let lower = baseURL.lowercased()
-        if lower.contains("siliconflow") { return VoketL10n.tr("provider.short.siliconflow") }
-        if lower.contains("groq.com") { return "Groq" }
-        if lower.contains("mistral.ai") { return "Mistral" }
-        if lower.contains("openai.com") { return "OpenAI" }
+        let hostOnly = Self.normalizedHostPort(from: baseURL)?.components(separatedBy: ":").first ?? ""
+        if hostOnly == "api.siliconflow.cn" || hostOnly == "api.siliconflow.com" || hostOnly.hasSuffix(".siliconflow.cn") {
+            return VoketL10n.tr("provider.short.siliconflow")
+        }
+        if hostOnly == "api.groq.com" || hostOnly.hasSuffix(".groq.com") { return "Groq" }
+        if hostOnly == "api.mistral.ai" || hostOnly.hasSuffix(".mistral.ai") { return "Mistral" }
+        if hostOnly == "api.openai.com" { return "OpenAI" }
         return VoketL10n.tr("provider.short.openai_compat_host")
     }
 }
@@ -340,7 +403,7 @@ public struct VoketSettings: Codable, Equatable, Sendable {
             asrBaseURL = "https://generativelanguage.googleapis.com"
             asrModel = "gemini-transcribe-live-1"
             enableLiveSmartMode = true
-            enableCleanupInTwoStage = false
+            enableCleanupInTwoStage = true
             shareProviderForCleanup = true
             cleanupProvider = .gemini
             cleanupBaseURL = "https://generativelanguage.googleapis.com"
@@ -352,7 +415,7 @@ public struct VoketSettings: Codable, Equatable, Sendable {
             asrBaseURL = "https://dashscope.aliyuncs.com"
             asrModel = "qwen-audio-4-asr-streaming"
             enableLiveSmartMode = true
-            enableCleanupInTwoStage = false
+            enableCleanupInTwoStage = true
             shareProviderForCleanup = true
             cleanupProvider = .dashscope
             cleanupBaseURL = "https://dashscope.aliyuncs.com"
@@ -460,6 +523,48 @@ public struct VoketSettings: Codable, Equatable, Sendable {
 
     public var asrShortVendorName: String {
         asrProvider.shortName(forBaseURL: asrBaseURL)
+    }
+
+    /// Returns `true` when the active ASR provider has a valid, non-ambiguous endpoint URL.
+    public var hasValidASREndpoint: Bool {
+        switch asrProvider {
+        case .openAICompatible:
+            return CloudProviderKind.normalizedHostPort(from: asrBaseURL) != nil
+        case .dashscope:
+            let normalized = CloudDictationClient.normalizedDashScopeBaseURL(asrBaseURL)
+            return CloudProviderKind.normalizedHostPort(from: normalized) != nil
+        case .gemini:
+            let trimmed = asrBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty || CloudProviderKind.normalizedHostPort(from: trimmed) != nil
+        }
+    }
+
+    /// Returns the resolved host (plus non-default port) that will receive audio requests, or `nil` when incomplete.
+    public var resolvedASREndpointHost: String? {
+        switch asrProvider {
+        case .openAICompatible:
+            return CloudProviderKind.normalizedHostPort(from: asrBaseURL)
+        case .dashscope:
+            return CloudProviderKind.normalizedHostPort(from: CloudDictationClient.normalizedDashScopeBaseURL(asrBaseURL))
+        case .gemini:
+            let trimmed = asrBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            return CloudProviderKind.normalizedHostPort(from: trimmed.isEmpty ? CloudProviderKind.gemini.defaultBaseURL : trimmed)
+        }
+    }
+
+    /// Returns the resolved host that will receive cleanup LLM requests, or `nil` when incomplete.
+    public var resolvedCleanupEndpointHost: String? {
+        let provider = effectiveCleanupProvider
+        let url = effectiveCleanupBaseURL
+        switch provider {
+        case .openAICompatible:
+            return CloudProviderKind.normalizedHostPort(from: url)
+        case .dashscope:
+            return CloudProviderKind.normalizedHostPort(from: CloudDictationClient.normalizedDashScopeBaseURL(url))
+        case .gemini:
+            let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+            return CloudProviderKind.normalizedHostPort(from: trimmed.isEmpty ? CloudProviderKind.gemini.defaultBaseURL : trimmed)
+        }
     }
 
     public var parsedVocabularyDetail: ParsedVocabulary {
@@ -680,28 +785,26 @@ public final class VoketConfigStore: @unchecked Sendable {
 
     public func apiKey(for provider: CloudProviderKind, baseURL: String = "") -> String {
         let specificSlot = provider.keychainAccount(forBaseURL: baseURL)
-        let specificValue = keychain.load(account: specificSlot)
-        if !specificValue.isEmpty {
-            return specificValue
-        }
-        // Backward-compatible fallback to generic provider slot
-        if specificSlot != provider.keychainAccount {
-            return keychain.load(account: provider.keychainAccount)
-        }
-        return ""
+        guard !specificSlot.isEmpty else { return "" }
+        return keychain.load(account: specificSlot)
     }
 
     public func setAPIKey(_ value: String, for provider: CloudProviderKind, baseURL: String = "") {
         let specificSlot = provider.keychainAccount(forBaseURL: baseURL)
+        guard !specificSlot.isEmpty else { return }
         _ = keychain.save(value, for: specificSlot)
     }
 
-    public func cleanupOverrideAPIKey() -> String {
-        keychain.load(account: Self.cleanupOverrideAccount)
+    public func cleanupOverrideAPIKey(for provider: CloudProviderKind, baseURL: String) -> String {
+        let slot = provider.cleanupOverrideKeychainAccount(forBaseURL: baseURL)
+        guard !slot.isEmpty else { return "" }
+        return keychain.load(account: slot)
     }
 
-    public func setCleanupOverrideAPIKey(_ value: String) {
-        _ = keychain.save(value, for: Self.cleanupOverrideAccount)
+    public func setCleanupOverrideAPIKey(_ value: String, for provider: CloudProviderKind, baseURL: String) {
+        let slot = provider.cleanupOverrideKeychainAccount(forBaseURL: baseURL)
+        guard !slot.isEmpty else { return }
+        _ = keychain.save(value, for: slot)
     }
 
     public func resolvedAPIKeys(for settings: VoketSettings) -> ResolvedAPIKeys {
@@ -710,8 +813,10 @@ public final class VoketConfigStore: @unchecked Sendable {
         if settings.shareProviderForCleanup {
             return ResolvedAPIKeys(asrKey: asrKey, cleanupKey: asrKey)
         }
-        let overrideKey = cleanupOverrideAPIKey().trimmingCharacters(in: .whitespacesAndNewlines)
-        let providerKey = apiKey(for: settings.cleanupProvider, baseURL: settings.effectiveCleanupBaseURL)
+        let cleanupBase = settings.effectiveCleanupBaseURL
+        let overrideKey = cleanupOverrideAPIKey(for: settings.cleanupProvider, baseURL: cleanupBase)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let providerKey = apiKey(for: settings.cleanupProvider, baseURL: cleanupBase)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanupKey = overrideKey.isEmpty ? providerKey : overrideKey
         return ResolvedAPIKeys(asrKey: asrKey, cleanupKey: cleanupKey)

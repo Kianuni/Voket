@@ -24,8 +24,83 @@ public enum KeyboardUndoAction: Equatable, Sendable {
     }
 }
 
-/// Anti-misinsertion target safety guard ensuring async cloud transcripts never land in password fields
-/// or mismatched input boxes after rapid app/field switches.
+/// Contextual verification metadata captured alongside `KeyboardUndoAction` so short-tap Undo
+/// never deletes unrelated characters after the user moves the cursor or switches documents.
+public struct KeyboardUndoVerification: Equatable, Sendable {
+    public let expectedInsertedText: String?
+    public let restorePreviousText: String?
+    public let documentIdentifier: UUID?
+
+    public init(
+        expectedInsertedText: String?,
+        restorePreviousText: String? = nil,
+        documentIdentifier: UUID? = nil
+    ) {
+        self.expectedInsertedText = expectedInsertedText
+        self.restorePreviousText = restorePreviousText
+        self.documentIdentifier = documentIdentifier
+    }
+
+    public func decrementingAfterSingleBackspace() -> KeyboardUndoVerification? {
+        guard let expected = expectedInsertedText, expected.count > 1 else {
+            return nil
+        }
+        return KeyboardUndoVerification(
+            expectedInsertedText: String(expected.dropLast()),
+            restorePreviousText: nil,
+            documentIdentifier: documentIdentifier
+        )
+    }
+}
+
+public enum VerifiedUndoCommand: Equatable, Sendable {
+    case deleteText(expectedSuffix: String)
+    case replaceText(expectedSuffix: String, restoreText: String)
+    case insertText(String)
+    case contextMismatch
+}
+
+public enum UndoExecutionPolicy {
+    public static func evaluate(
+        action: KeyboardUndoAction,
+        verification: KeyboardUndoVerification?,
+        documentContextBeforeInput: String?,
+        selectedText: String?,
+        currentDocumentIdentifier: UUID?
+    ) -> VerifiedUndoCommand {
+        if let expectedDoc = verification?.documentIdentifier,
+           let currentDoc = currentDocumentIdentifier,
+           expectedDoc != currentDoc {
+            return .contextMismatch
+        }
+        if let sel = selectedText?.trimmingCharacters(in: .whitespacesAndNewlines), !sel.isEmpty {
+            return .contextMismatch
+        }
+        switch action {
+        case .deleteInserted:
+            guard let expected = verification?.expectedInsertedText, !expected.isEmpty else {
+                return .contextMismatch
+            }
+            guard let before = documentContextBeforeInput, before.hasSuffix(expected) else {
+                return .contextMismatch
+            }
+            if let restore = verification?.restorePreviousText, !restore.isEmpty {
+                return .replaceText(expectedSuffix: expected, restoreText: restore)
+            }
+            return .deleteText(expectedSuffix: expected)
+
+        case .restoreCleared(let text):
+            guard !text.isEmpty else { return .contextMismatch }
+            if let before = documentContextBeforeInput, !before.isEmpty {
+                return .contextMismatch
+            }
+            return .insertText(text)
+        }
+    }
+}
+
+/// Anti-misinsertion target safety guard ensuring async cloud transcripts never land in password fields,
+/// mismatched documents, changed selections, or mismatched input boxes after rapid app/field switches.
 public enum InsertionSafetyPolicy {
     public static func canInsert(
         hasWindow: Bool,
@@ -33,7 +108,12 @@ public enum InsertionSafetyPolicy {
         expectedToken: UUID,
         isSecureTextEntry: Bool,
         expectedKeyboardTypeRawValue: Int?,
-        currentKeyboardTypeRawValue: Int?
+        currentKeyboardTypeRawValue: Int?,
+        expectedDocumentIdentifier: UUID? = nil,
+        currentDocumentIdentifier: UUID? = nil,
+        expectedSelectedText: String? = nil,
+        currentSelectedText: String? = nil,
+        enforceSelectionMatch: Bool = false
     ) -> Bool {
         guard hasWindow,
               activeToken == expectedToken,
@@ -45,6 +125,18 @@ public enum InsertionSafetyPolicy {
            let current = currentKeyboardTypeRawValue,
            current != expected {
             return false
+        }
+        if let expectedDoc = expectedDocumentIdentifier,
+           let currentDoc = currentDocumentIdentifier,
+           currentDoc != expectedDoc {
+            return false
+        }
+        if enforceSelectionMatch, let expectedSelection = expectedSelectedText, !expectedSelection.isEmpty {
+            let normExpected = expectedSelection.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normCurrent = currentSelectedText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if normCurrent != normExpected {
+                return false
+            }
         }
         return true
     }

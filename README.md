@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Kianuni/Voket/releases/download/v1.2.1/Voket-v1.2.1-unsigned.ipa"><img src="docs/download-ipa-en.svg" width="268" height="46" alt="Download Voket 1.2.1 IPA"></a><br>
+  <a href="https://github.com/Kianuni/Voket/releases/download/v1.2.2/Voket-v1.2.2-unsigned.ipa"><img src="docs/download-ipa-en.svg" width="268" height="46" alt="Download Voket 1.2.2 IPA"></a><br>
   <sub>iOS 18+ · iPhone · Unsigned arm64 IPA for self-signing · <a href="#get-started">Install guide</a></sub>
 </p>
 
@@ -28,7 +28,7 @@ Voket is an open-source iOS keyboard extension that captures microphone audio di
 
 ### Option 1: Self-sign the release IPA
 
-1. Download `Voket-v1.2.1-unsigned.ipa` from [Releases](https://github.com/Kianuni/Voket/releases/tag/v1.2.1).
+1. Download `Voket-v1.2.2-unsigned.ipa` from [Releases](https://github.com/Kianuni/Voket/releases/tag/v1.2.2).
 2. Re-sign and install with a certificate or tool that supports App Groups (for example a personal Apple Developer certificate, paid sideload certificate via Feather / ESign / Sideloadly, or TrollStore). Standard free 7-day Apple ID profiles strip App Groups on iOS, which prevents the host app and keyboard extension from sharing settings.
 3. Voket reads the live App Group and Keychain Access Group from `embedded.mobileprovision` at runtime, so changing the Bundle ID or Team ID during signing works without editing `Info.plist`.
 
@@ -40,8 +40,11 @@ Voket is an open-source iOS keyboard extension that captures microphone audio di
    ```
 2. Set `DEVELOPMENT_TEAM` and a unique `VOKET_BUNDLE_PREFIX` (for example `com.yourname`) inside `Config/LocalSigning.xcconfig`.
 3. Open `Voket.xcodeproj` in Xcode 16+ (or run `xcodegen generate` after editing `project.yml`) and run the `Voket` scheme on your iPhone.
-4. Enable the keyboard in `Settings -> General -> Keyboard -> Keyboards -> Add New Keyboard -> Voket`, then turn on **Allow Full Access**.
-5. Open **Voket**, grant Microphone permission, pick a provider, enter your API key, and try dictating.
+
+### First-Time Setup (Required for Both Options)
+
+1. Enable the keyboard in `Settings -> General -> Keyboard -> Keyboards -> Add New Keyboard -> Voket`, then turn on **Allow Full Access**.
+2. Open **Voket**, grant Microphone permission, pick a provider, enter your API key, tap **Test**, and start dictating in any text field that supports third-party keyboards.
 
 ## Features
 
@@ -58,7 +61,7 @@ Voket is an open-source iOS keyboard extension that captures microphone audio di
 | --- | --- |
 | Audio & transcripts | Sent directly from your iPhone to the API endpoint you select, using an ephemeral `URLSession` with no disk cache, no cookies, and HTTP redirects disabled. |
 | API keys | Stored per provider and endpoint host in the local iOS Keychain shared only between the Voket app and keyboard extension. |
-| History & failed audio | Stored locally in the App Group container (`25` recent text entries; last failed recording auto-deleted on success or after 15 minutes). |
+| History & failed audio | Stored locally in the App Group container (`25` recent text entries; the latest failed recording and any selected text captured for a Speak-to-Edit retry stay retryable for up to 15 minutes and are deleted on the next successful dictation, on the next app or keyboard check after expiry, or immediately via History & Usage). |
 | Telemetry & servers | None. Voket has no backend server, no analytics SDK, and no bundled API keys. |
 
 ## Supported Providers

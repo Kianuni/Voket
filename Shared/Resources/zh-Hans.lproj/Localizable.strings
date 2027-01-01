@@ -1,7 +1,9 @@
 /* App - Hero & Permissions */
 "app.status.ready" = "已就绪";
 "app.status.mic_needed" = "待授权";
+"app.status.url_needed" = "待填地址";
 "app.status.key_needed" = "待填 Key";
+"app.endpoint.host_hint" = "当前域名：%@";
 "app.permission.title" = "需要麦克风权限";
 "app.permission.subtitle" = "授权后键盘才能在宿主应用内直接免跳转收音";
 "app.permission.allow" = "立即授权";
@@ -92,6 +94,7 @@
 "history.raw_prefix" = "原句：%@";
 "history.copy_result" = "复制结果";
 "history.clear_button" = "清空历史记录";
+"history.pending_failed_clear" = "立即清除暂存的失败录音（%ds）";
 "history.clear_confirm_title" = "清空所有历史记录与累计用量？";
 "history.cancel" = "取消";
 "history.duration_seconds" = "%.1f 秒";
@@ -183,10 +186,13 @@
 "keyboard.notice.field_switched" = "输入框已切换 · 结果已存入历史";
 "keyboard.error.full_access" = "请在系统设置中开启「允许完全访问」";
 "keyboard.error.mic_permission" = "请先打开 Voket 授予麦克风权限";
+"keyboard.error.missing_endpoint" = "请先在 Voket 填写完整接口地址";
 "keyboard.error.missing_key" = "请先在 Voket 填写 %@ API Key";
 "keyboard.status.waking" = "语音模块唤醒中…";
 "keyboard.status.undone" = "已撤销";
 "keyboard.status.restored" = "已恢复";
+"keyboard.status.restored_original" = "已恢复原句";
+"keyboard.status.undo_cursor_moved" = "光标已移动 · 无法撤销";
 "keyboard.status.cleared_before_cursor" = "已清空 · 点撤销可恢复";
 "keyboard.status.retry_saved" = "↻ 上次 %ds 录音已保留 · 点此重试";
 "keyboard.status.selected_to_edit" = "已选中 · 开口改写";
@@ -215,8 +221,7 @@
 "coordinator.preview.finishing_edit" = "正在完成改写…";
 "coordinator.preview.finalizing" = "定稿中…";
 "coordinator.preview.applying_edit" = "正在按指令改写…";
-"coordinator.status.deleted_last" = "已删除上句";
-"coordinator.status.cleared_selection" = "已清除选中文本";
+"coordinator.status.edit_unchanged" = "未识别到改写结果 · 已保留原文";
 "coordinator.status.no_text" = "未识别到有效文字";
 "coordinator.status.failed_saved_with_detail" = "↻ %ds 已保留（%@）· 点此重试";
 "coordinator.status.failed_saved" = "↻ %ds 已保留 · 点此重试";
@@ -239,6 +244,7 @@
 "error.offline" = "当前无网络连接";
 "error.invalid_server_response" = "无效的服务器响应";
 "connectivity.asr_ok" = "ASR 接口连接正常 (%@)";
+"connectivity.twostage_ok" = "转写与整理连接正常 (%@ → %@)%@";
 "connectivity.llm_ok" = "连接成功 (%@)：%@%@";
 "connectivity.dashscope_ws_timeout" = "百炼实时流式握手超时";
 "connectivity.dashscope_ws_ok" = "百炼实时流式连接正常 (%@)";
