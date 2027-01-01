@@ -1,17 +1,15 @@
 import UIKit
 
-// MARK: - Top-Right Frosted 3-Segment Mode Capsule
+// MARK: - Top-Right Compact Single-Capsule Mode Switcher (~60pt, taps cycle supported modes)
 
 @MainActor
-final class VoketModePill: UIView {
-    var onSelectMode: ((PipelineMode) -> Void)?
+final class VoketModePill: UIControl {
+    var onCycleMode: (() -> Void)?
 
-    private let modes: [PipelineMode] = [.realtimeStreaming, .directMultimodal, .twoStage]
-    private var buttons: [UIButton] = []
-    private let activeThumb = UIView()
-    private var thumbLeadingConstraint: NSLayoutConstraint?
-    private var selectedIndex: Int = 0
-    private let segmentWidth: CGFloat = 42
+    private let contentStack = UIStackView()
+    private let iconView = UIImageView()
+    private let titleLabel = UILabel()
+    private var currentMode: PipelineMode = .realtimeStreaming
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -31,98 +29,103 @@ final class VoketModePill: UIView {
         }
         layer.cornerRadius = 16
         layer.cornerCurve = .continuous
+        layer.borderWidth = 0.6
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOpacity = 0.04
         layer.shadowRadius = 4
         layer.shadowOffset = CGSize(width: 0, height: 1)
 
-        activeThumb.backgroundColor = UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(white: 0.31, alpha: 1.0)
-                : UIColor(red: 0.91, green: 0.92, blue: 0.94, alpha: 1.0)
-        }
-        activeThumb.layer.cornerRadius = 13
-        activeThumb.layer.cornerCurve = .continuous
-        activeThumb.isUserInteractionEnabled = false
-        activeThumb.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(activeThumb)
+        iconView.tintColor = .label
+        iconView.contentMode = .scaleAspectFit
+        iconView.isUserInteractionEnabled = false
 
-        let stack = UIStackView()
-        stack.axis = .horizontal
-        stack.alignment = .fill
-        stack.distribution = .fillEqually
-        stack.spacing = 0
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
+        titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        titleLabel.textColor = .label
+        titleLabel.isUserInteractionEnabled = false
+
+        contentStack.axis = .horizontal
+        contentStack.alignment = .center
+        contentStack.spacing = 4
+        contentStack.isUserInteractionEnabled = false
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.addArrangedSubview(iconView)
+        contentStack.addArrangedSubview(titleLabel)
+        addSubview(contentStack)
 
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
+            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 11),
+            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -11),
+            contentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
 
-        for (index, mode) in modes.enumerated() {
-            let btn = UIButton(type: .system)
-            btn.tag = index
-            btn.tintColor = .label
-            btn.titleLabel?.font = .systemFont(ofSize: 11.5, weight: .semibold)
-            switch mode {
-            case .realtimeStreaming:
-                btn.setImage(
-                    UIImage(systemName: "waveform", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)),
-                    for: .normal
-                )
-            case .directMultimodal:
-                btn.setTitle("直出", for: .normal)
-            case .twoStage:
-                btn.setTitle("两段", for: .normal)
-            }
-            btn.addTarget(self, action: #selector(segmentTapped(_:)), for: .touchUpInside)
-            btn.translatesAutoresizingMaskIntoConstraints = false
-            btn.widthAnchor.constraint(equalToConstant: segmentWidth).isActive = true
-            buttons.append(btn)
-            stack.addArrangedSubview(btn)
-        }
-
-        let leading = activeThumb.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3)
-        thumbLeadingConstraint = leading
-        NSLayoutConstraint.activate([
-            activeThumb.topAnchor.constraint(equalTo: topAnchor, constant: 3),
-            activeThumb.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
-            leading,
-            activeThumb.widthAnchor.constraint(equalToConstant: segmentWidth),
-        ])
-        refreshColors()
+        addTarget(self, action: #selector(touchDown), for: .touchDown)
+        addTarget(self, action: #selector(touchUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        addTarget(self, action: #selector(tapped), for: .touchUpInside)
+        setSelectedMode(.realtimeStreaming, animated: false)
     }
 
     func setSelectedMode(_ mode: PipelineMode, animated: Bool) {
-        guard let idx = modes.firstIndex(of: mode) else { return }
-        selectedIndex = idx
-        thumbLeadingConstraint?.constant = 3 + CGFloat(idx) * segmentWidth
-        refreshColors()
+        currentMode = mode
+        let symbolName: String
+        let labelText: String
+        switch mode {
+        case .realtimeStreaming:
+            symbolName = "waveform"
+            labelText = "流式"
+        case .directMultimodal:
+            symbolName = "bolt.fill"
+            labelText = "直出"
+        case .twoStage:
+            symbolName = "sparkles"
+            labelText = "两段"
+        }
+
+        let apply = {
+            self.iconView.image = UIImage(
+                systemName: symbolName,
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold)
+            )
+            self.titleLabel.text = labelText
+        }
+
         if animated && !UIAccessibility.isReduceMotionEnabled {
-            UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.84, initialSpringVelocity: 0.35) {
-                self.layoutIfNeeded()
-            }
+            UIView.transition(with: contentStack, duration: 0.16, options: .transitionCrossDissolve, animations: apply)
         } else {
-            layoutIfNeeded()
+            apply()
         }
     }
 
-    @objc private func segmentTapped(_ sender: UIButton) {
-        guard sender.tag < modes.count else { return }
-        let mode = modes[sender.tag]
-        setSelectedMode(mode, animated: true)
-        onSelectMode?(mode)
+    @objc private func touchDown() {
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        UIView.animate(withDuration: 0.10) {
+            self.transform = CGAffineTransform(scaleX: 0.93, y: 0.93)
+        }
     }
 
-    private func refreshColors() {
-        for (idx, btn) in buttons.enumerated() {
-            let active = (idx == selectedIndex)
-            btn.tintColor = active ? .label : .secondaryLabel
-            btn.setTitleColor(active ? .label : .secondaryLabel, for: .normal)
+    @objc private func touchUp() {
+        if UIAccessibility.isReduceMotionEnabled {
+            transform = .identity
+            return
         }
+        UIView.animate(withDuration: 0.18, delay: 0, usingSpringWithDamping: 0.75, initialSpringVelocity: 0.4) {
+            self.transform = .identity
+        }
+    }
+
+    @objc private func tapped() {
+        onCycleMode?()
+    }
+}
+
+// MARK: - Expanded Invisible Touch Hit Button (Keeps Visual Circle Compact While Widening Thumb Target)
+
+@MainActor
+final class ExpandedHitButton: UIButton {
+    var hitEdgeInsets: UIEdgeInsets = .zero
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        let expanded = bounds.inset(by: hitEdgeInsets)
+        return expanded.contains(point)
     }
 }
 

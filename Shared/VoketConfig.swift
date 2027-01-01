@@ -576,6 +576,7 @@ public final class VoketConfigStore: @unchecked Sendable {
 
     private static let settingsKey = "voket.settings.v1"
     private static let cleanupOverrideAccount = "api_key_cleanup_override"
+    private static let holdUndoHintCountKey = "voket.hint.holdUndoReviseCount.v1"
 
     private let defaults: UserDefaults
     private let keychain: SharedKeychain
@@ -600,6 +601,13 @@ public final class VoketConfigStore: @unchecked Sendable {
     public func saveSettings(_ settings: VoketSettings) {
         guard let data = try? JSONEncoder().encode(settings) else { return }
         defaults.set(data, forKey: Self.settingsKey)
+    }
+
+    public func consumeHoldUndoHintIfEligible(maxShows: Int = DictationStatusFormatter.holdUndoHintMaxShows) -> Bool {
+        let shown = defaults.integer(forKey: Self.holdUndoHintCountKey)
+        guard shown < maxShows else { return false }
+        defaults.set(shown + 1, forKey: Self.holdUndoHintCountKey)
+        return true
     }
 
     public func apiKey(for provider: CloudProviderKind, baseURL: String = "") -> String {

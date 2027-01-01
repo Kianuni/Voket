@@ -251,7 +251,19 @@ public enum ProviderCatalog {
         }
     }
 
-    /// Adjusts model IDs safely when the user taps the top-right 3-segment mode pill inside the keyboard extension.
+    /// Cycles cleanly through the pipeline modes supported by the active provider without hijacking vendors.
+    public static func nextKeyboardMode(for settings: VoketSettings) -> PipelineMode {
+        let tab = activeVendorTab(for: settings)
+        let host = compatibleHost(for: settings.asrBaseURL)
+        let modes = availableModes(for: tab, compatibleHost: host)
+        guard !modes.isEmpty else { return settings.pipelineMode }
+        guard let idx = modes.firstIndex(of: settings.pipelineMode) else {
+            return modes[0]
+        }
+        return modes[(idx + 1) % modes.count]
+    }
+
+    /// Adjusts model IDs safely when the user switches mode from the keyboard extension.
     public static func applyKeyboardModeSwitch(_ newMode: PipelineMode, to settings: inout VoketSettings) {
         settings.pipelineMode = newMode
         let lowerModel = settings.asrModel.lowercased()

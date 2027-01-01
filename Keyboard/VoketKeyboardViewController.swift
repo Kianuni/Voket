@@ -6,10 +6,35 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
     let capture = WebAudioCapture()
     let coordinator = KeyboardDictationCoordinator()
 
-    // Tap-to-toggle + press-and-hold gesture tracking
-    private var pressBeganAt: Date?
-    private var stopOnRelease = false
-    private let holdThresholdSeconds: TimeInterval = 0.35
+    // Tap-to-toggle + press-and-hold + three-way drag tracking (managed in +Gestures.swift)
+    var pressBeganAt: Date?
+    var stopOnRelease = false
+    var isTrackingHeroHold = false
+    var isHandsFreeLocked = false
+    var heroTouchStartPoint: CGPoint?
+    var activeDragZone: RecordDragZone = .none
+    var canAutoSendForActiveHold = false
+    var savedLivePreviewText = ""
+    var savedLivePreviewIsPlaceholder = true
+    let holdThresholdSeconds: TimeInterval = 0.35
+
+    // Hold-Undo last-utterance voice revision tracking
+    var undoHoldTimer: Timer?
+    var undoTouchStartPoint: CGPoint?
+    var isHoldingUndoToRevise = false
+    var isCancellingUndoRevise = false
+    let undoHoldThresholdSeconds: TimeInterval = 0.28
+
+    // Spacebar & wide-area horizontal trackpad cursor scrubbing tracking
+    var spaceTrackpadHoldTimer: Timer?
+    var spaceTouchStartPoint: CGPoint?
+    var spaceLastStepX: CGFloat = 0
+    var lastTrackpadStepAt: Date = .distantPast
+    var isTrackpadMode = false
+    var trackpadDidMoveCursor = false
+    var trackpadState = CursorTrackpadState(before: nil, after: nil)
+    let trackpadStepPoints: CGFloat = 11.0
+    var isBackgroundTrackpadPanActive = false
 
     // Two-stage backspace (0.36s char repeat -> 1.0s clear all before cursor with undo recovery)
     private var backspaceDelayTimer: Timer?
@@ -17,10 +42,12 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
     private var backspaceClearAllTimer: Timer?
     private var backspaceDeletedPieces: [String] = []
 
-    // Haptics
-    private let impactLight = UIImpactFeedbackGenerator(style: .light)
-    private let impactMedium = UIImpactFeedbackGenerator(style: .medium)
-    private let notificationHaptic = UINotificationFeedbackGenerator()
+    // Haptics (pre-warmed Taptic feedback)
+    let impactLight = UIImpactFeedbackGenerator(style: .light)
+    let impactRigid = UIImpactFeedbackGenerator(style: .rigid)
+    let impactMedium = UIImpactFeedbackGenerator(style: .medium)
+    let selectionHaptic = UISelectionFeedbackGenerator()
+    let notificationHaptic = UINotificationFeedbackGenerator()
 
     // MARK: - UI Elements (Configured in VoketKeyboardViewController+Layout.swift)
 
@@ -38,11 +65,12 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
     var transientCaptionTimer: Timer?
     let livePreviewCard = UIView()
     let livePreviewDot = UIView()
+    let liveLockIconView = UIImageView()
     let livePreviewLabel = UILabel()
     let liveTimerLabel = UILabel()
 
     let undoButton = UIButton(type: .custom)
-    let spaceOrRetryButton = UIButton(type: .custom)
+    let spaceOrRetryButton = ExpandedHitButton(type: .custom)
     let cancelButton = UIButton(type: .custom)
 
     let haloRingView = UIView()
@@ -91,6 +119,17 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         transientCaptionTimer?.invalidate()
         transientCaptionTimer = nil
         stopBackspaceTimers()
+        stopUndoHoldTimer()
+        stopSpaceTrackpadTimer()
+        if isTrackpadMode {
+            exitTrackpadMode()
+        }
+        isHoldingUndoToRevise = false
+        isCancellingUndoRevise = false
+        isHandsFreeLocked = false
+        stopRecordingDotPulse()
+        resetHeroDragState()
+        applyHoldUndoActiveStyle(active: false)
         let wasCapturing = capture.isCapturing
         coordinator.handleViewWillDisappear(isCapturing: wasCapturing)
         if wasCapturing {
@@ -110,6 +149,10 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         super.textDidChange(textInput)
         globeTopButton.isHidden = !needsInputModeSwitchKey
         refreshDynamicReturnKey()
+        if isTrackpadMode {
+            syncTrackpadPreviewFromProxyIfSettled()
+            return
+        }
         if coordinator.phase == .idle {
             updateIdleHint()
         }
@@ -140,18 +183,31 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             )
         }
 
+        coordinator.textContextProvider = { [weak self] in
+            guard let self else {
+                return (documentContextBeforeInput: nil, returnKeyTypeRawValue: nil)
+            }
+            return (
+                documentContextBeforeInput: self.textDocumentProxy.documentContextBeforeInput,
+                returnKeyTypeRawValue: self.textDocumentProxy.returnKeyType?.rawValue
+            )
+        }
+
         coordinator.onPhaseChanged = { [weak self] newPhase in
             guard let self else { return }
             switch newPhase {
             case .loading, .idle:
-                break
+                self.isHandsFreeLocked = false
+                self.resetHeroDragState()
             case .startingMic:
                 self.liveTimerLabel.text = "00:00"
                 self.updateUI(statusMessage: nil, animated: true)
             case .recording:
-                self.impactMedium.impactOccurred()
+                self.impactRigid.impactOccurred(intensity: 0.72)
                 self.updateUI(statusMessage: nil, animated: true)
             case .processing:
+                self.isHandsFreeLocked = false
+                self.resetHeroDragState()
                 self.liveTimerLabel.text = ""
                 self.modePill.setSelectedMode(self.coordinator.activeSettings.pipelineMode, animated: false)
                 self.updateUI(statusMessage: nil, animated: true)
@@ -160,6 +216,13 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
 
         coordinator.onLivePreviewChanged = { [weak self] text, isPlaceholder in
             guard let self else { return }
+            self.savedLivePreviewText = text
+            self.savedLivePreviewIsPlaceholder = isPlaceholder
+            guard self.activeDragZone == .none && !self.isCancellingUndoRevise && !self.isTrackpadMode else { return }
+            self.livePreviewLabel.attributedText = nil
+            self.livePreviewLabel.numberOfLines = 2
+            self.livePreviewLabel.textAlignment = .left
+            self.livePreviewLabel.lineBreakMode = .byTruncatingHead
             self.livePreviewLabel.text = text
             self.livePreviewLabel.textColor = isPlaceholder ? self.mutedCaptionColor : .label
         }
@@ -180,11 +243,36 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
 
         coordinator.onCompletion = { [weak self] effect in
             guard let self else { return }
+            self.isHandsFreeLocked = false
+            self.isHoldingUndoToRevise = false
+            self.isCancellingUndoRevise = false
+            self.applyHoldUndoActiveStyle(active: false)
+            self.resetHeroDragState()
             switch effect {
-            case .insertedText(let text, let statusMessage, let autoDismissAfter):
+            case .insertedText(let text, let autoSubmitReturn, let statusMessage, let autoDismissAfter):
                 self.textDocumentProxy.insertText(text)
+                if autoSubmitReturn {
+                    self.textDocumentProxy.insertText("\n")
+                }
                 self.notificationHaptic.notificationOccurred(.success)
                 self.updateUI(statusMessage: statusMessage, isError: false, animated: true, autoDismissAfter: autoDismissAfter)
+
+            case .replaceTrailingText(let expectedSuffix, let replacement, let statusMessage, let autoDismissAfter):
+                let before = self.textDocumentProxy.documentContextBeforeInput ?? ""
+                if before.hasSuffix(expectedSuffix) {
+                    for _ in 0..<expectedSuffix.count {
+                        self.textDocumentProxy.deleteBackward()
+                    }
+                    if !replacement.isEmpty {
+                        self.textDocumentProxy.insertText(replacement)
+                    }
+                    self.coordinator.recordTrailingReplacementApplied(newText: replacement, replacedSuffix: expectedSuffix)
+                    self.notificationHaptic.notificationOccurred(.success)
+                    self.updateUI(statusMessage: statusMessage, isError: false, animated: true, autoDismissAfter: autoDismissAfter)
+                } else {
+                    self.notificationHaptic.notificationOccurred(.warning)
+                    self.updateUI(statusMessage: "光标已移动 · 改写结果已存历史", isError: false, animated: true, autoDismissAfter: 3.2)
+                }
 
             case .deletedSelection(let statusMessage, let autoDismissAfter):
                 self.textDocumentProxy.deleteBackward()
@@ -221,7 +309,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                 self.updateIdleHint()
             }
             if shouldAutoStart {
-                self.beginRecording()
+                self.beginRecording(trailingReplaceTarget: nil)
             } else if self.hasFullAccess && AVAudioApplication.shared.recordPermission == .granted {
                 self.capture.prewarmEngine()
             }
@@ -254,79 +342,18 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         }
     }
 
-    // MARK: - Mode Switcher & Record Gesture
+    // MARK: - Mode Switcher & Recording Entry
 
-    func handleModeSwitch(_ newMode: PipelineMode) {
+    func handleModeCycle() {
+        let nextMode = ProviderCatalog.nextKeyboardMode(for: coordinator.activeSettings)
         guard let updated = coordinator.switchMode(
-            newMode,
+            nextMode,
             hasFullAccess: hasFullAccess,
             hasMicPermission: AVAudioApplication.shared.recordPermission == .granted
         ) else { return }
         impactLight.impactOccurred()
-        modePill.setSelectedMode(newMode, animated: true)
+        modePill.setSelectedMode(updated.pipelineMode, animated: true)
         updateUI(statusMessage: updated.shortStatusBadge, isError: false, animated: true, autoDismissAfter: 2.0)
-    }
-
-    @objc func recordTouchDown() {
-        if !UIAccessibility.isReduceMotionEnabled {
-            UIView.animate(withDuration: 0.12) {
-                self.recordButton.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
-            }
-        }
-        switch coordinator.phase {
-        case .loading:
-            return
-        case .processing:
-            impactLight.impactOccurred()
-            coordinator.cancelInFlightProcessing()
-            return
-        case .recording, .startingMic:
-            stopOnRelease = true
-            return
-        case .idle:
-            stopOnRelease = false
-            pressBeganAt = Date()
-            beginRecording()
-        }
-    }
-
-    @objc func recordTouchUp() {
-        if UIAccessibility.isReduceMotionEnabled {
-            recordButton.transform = .identity
-        } else {
-            UIView.animate(withDuration: 0.18, delay: 0, usingSpringWithDamping: 0.75, initialSpringVelocity: 0.4) {
-                self.recordButton.transform = .identity
-            }
-        }
-        guard coordinator.phase == .recording || coordinator.phase == .startingMic else {
-            pressBeganAt = nil
-            stopOnRelease = false
-            return
-        }
-
-        if stopOnRelease {
-            stopOnRelease = false
-            pressBeganAt = nil
-            finishRecordingAndSubmit()
-            return
-        }
-
-        let heldDuration = pressBeganAt.map { Date().timeIntervalSince($0) } ?? 0
-        pressBeganAt = nil
-        if heldDuration >= holdThresholdSeconds {
-            finishRecordingAndSubmit()
-        }
-    }
-
-    @objc func recordTouchCancel() {
-        recordButton.transform = .identity
-        guard coordinator.phase == .recording || coordinator.phase == .startingMic else { return }
-        let heldDuration = pressBeganAt.map { Date().timeIntervalSince($0) } ?? 0
-        pressBeganAt = nil
-        stopOnRelease = false
-        if heldDuration >= holdThresholdSeconds {
-            finishRecordingAndSubmit()
-        }
     }
 
     @objc func cancelRecordingTapped() {
@@ -342,7 +369,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         return selected
     }
 
-    private func beginRecording() {
+    func beginRecording(trailingReplaceTarget: String?) {
         let settings = coordinator.reloadActiveSettings()
         modePill.setSelectedMode(settings.pipelineMode, animated: false)
 
@@ -376,8 +403,9 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
 
         do {
             try coordinator.prepareToStartRecording(
-                selectedText: currentSelectedText(),
-                targetKeyboardTypeRawValue: textDocumentProxy.keyboardType?.rawValue
+                selectedText: trailingReplaceTarget == nil ? currentSelectedText() : nil,
+                targetKeyboardTypeRawValue: textDocumentProxy.keyboardType?.rawValue,
+                trailingReplaceTarget: trailingReplaceTarget
             )
             // Kick off JS RemoteIO mic start immediately before triggering haptic IPC
             capture.start()
@@ -388,7 +416,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         }
     }
 
-    private func finishRecordingAndSubmit() {
+    func finishRecordingAndSubmit() {
         coordinator.noteStopInitiated()
         capture.stop(immediate: false)
     }
@@ -423,14 +451,8 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         dismissKeyboard()
     }
 
-    @objc func handleBackgroundSwipeDown() {
-        guard coordinator.phase == .idle || coordinator.phase == .loading else { return }
-        impactLight.impactOccurred()
-        dismissKeyboard()
-    }
-
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard coordinator.phase == .idle || coordinator.phase == .loading else { return false }
+        guard !isTrackpadMode, coordinator.phase == .idle else { return false }
         var candidate: UIView? = touch.view
         while let current = candidate {
             if current is UIControl {

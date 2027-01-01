@@ -45,10 +45,10 @@ Voket is an open-source iOS keyboard extension that captures microphone audio di
 
 ## Features
 
-- **In-Keyboard Capture**: Streams 16 kHz PCM from a reusable warm `AudioWorklet` inside the keyboard extension with RMS-adaptive post-roll (0 ms when lifting in silence, 120 ms mid-speech), supporting both tap-to-toggle and press-and-hold without switching back to the host app.
-- **Three Pipelines**: Switch between Real-Time Streaming WebSocket (pre-warmed on open), Two-Stage (ASR + LLM cleanup), and Direct Multimodal right from the keyboard top bar.
-- **Speak-to-Edit**: Select existing text in any input field and speak an edit command to rewrite it in place.
-- **Compact 134 pt Voice Bar**: Half the height of a standard keyboard with zero wasted dead space. Top row morphs in place between branding/status/mode controls and a frosted live preview strip; bottom dock puts Undo, Space/Retry, voice capsule, two-stage long-press Backspace (0.36 s character repeat, 1.0 s clear-all before cursor with Undo recovery), and Return within one-handed reach. Respects iOS Reduce Motion.
+- **In-Keyboard Capture & Three-Way Gestures**: Streams 16 kHz PCM from a reusable warm `AudioWorklet` inside the keyboard extension with RMS-adaptive post-roll (0 ms when lifting in silence, 120 ms mid-speech), supporting tap-to-toggle, press-and-hold, slide-left to cancel, slide-up to lock hands-free, and slide-right to auto-submit on send/search fields.
+- **Compact Mode Switcher**: Single top-right frosted pill cycles through the modes supported by your active provider (Real-Time Streaming, Two-Stage, Direct Multimodal), with WebSocket pre-warming on open.
+- **Speak-to-Edit & Hold-Undo Revision**: Select text anywhere to rewrite it by voice, or hold the Undo key right after dictation to revise or translate your last sentence in place without touching iOS selection handles.
+- **Compact 134 pt Voice Bar**: Half the height of a standard keyboard with zero wasted dead space. Top row morphs in place between branding/status, compact mode badge, and frosted live preview/cursor magnifier; bottom dock puts Undo, Space/Trackpad cursor scrubbing (also available via horizontal drag on idle empty space), voice capsule, two-stage long-press Backspace (0.36 s character repeat, 1.0 s clear-all with Undo recovery), and dynamic Return within one-handed reach, plus automatic search trailing-period stripping and Latin spacing. Respects iOS Reduce Motion.
 - **Network Recovery & Retry**: Compacts fallback uploads to ~28 kbps M4A via hardware `AudioToolbox` and saves failed recordings to App Group cache (`0 KB` resident dirty RAM, 15-minute expiry) for one-tap retry.
 - **Dual-Layer Glossary & Usage Tracking**: Single-box vocabulary supporting plain terms (`SwiftPM`) and correction pairs (`wrong -> right`), plus cumulative token and official list-price cost estimates in each provider's native currency (`¥` / `$`).
 

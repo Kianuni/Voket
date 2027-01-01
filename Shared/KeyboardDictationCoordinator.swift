@@ -18,7 +18,8 @@ public enum CaptureEndKind: Equatable, Sendable {
 }
 
 public enum CoordinatorCompletionEffect: Equatable, Sendable {
-    case insertedText(text: String, statusMessage: String, autoDismissAfter: TimeInterval)
+    case insertedText(text: String, autoSubmitReturn: Bool, statusMessage: String, autoDismissAfter: TimeInterval)
+    case replaceTrailingText(expectedSuffix: String, replacement: String, statusMessage: String, autoDismissAfter: TimeInterval)
     case deletedSelection(statusMessage: String, autoDismissAfter: TimeInterval)
     case blockedByTargetSwitch(showNoticeIfVisible: Bool)
     case statusNotice(message: String, isError: Bool, autoDismissAfter: TimeInterval?)
@@ -37,15 +38,18 @@ public final class KeyboardDictationCoordinator {
     public let pipeline: CloudDictationPipeline
     private let realtimeSessionFactory: RealtimeSessionFactory
 
-    public private(set) var phase: KeyboardPhase = .loading {
+    public internal(set) var phase: KeyboardPhase = .loading {
         didSet {
             if oldValue != phase {
                 onPhaseChanged?(phase)
             }
         }
     }
-    public private(set) var activeSettings: VoketSettings
-    public private(set) var lastUndoAction: KeyboardUndoAction?
+    public internal(set) var activeSettings: VoketSettings
+    public internal(set) var lastUndoAction: KeyboardUndoAction?
+    public internal(set) var lastInsertedUtterance: String?
+    public internal(set) var activeTrailingReplaceTarget: String?
+    public var autoSubmitReturnOnCompletion = false
 
     // Callbacks wired by VoketKeyboardViewController (or unit tests)
     public var onPhaseChanged: ((KeyboardPhase) -> Void)?
@@ -55,27 +59,28 @@ public final class KeyboardDictationCoordinator {
     public var onRequestStopCapture: ((_ immediate: Bool) -> Void)?
     public var onCompletion: ((CoordinatorCompletionEffect) -> Void)?
     public var insertionContextProvider: (() -> (hasWindow: Bool, isSecureTextEntry: Bool, currentKeyboardTypeRawValue: Int?))?
+    public var textContextProvider: (() -> (documentContextBeforeInput: String?, returnKeyTypeRawValue: Int?))?
 
     // Active recording & streaming state (disk-spooled via PCMSpoolBuffer so heap PCM stays <= 16 KB)
     private let pcmSpool = PCMSpoolBuffer()
-    private var inFlightSnapshotForCancelSave: MappedPCMSnapshot?
-    private var inFlightEditSelectionForCancelSave: String?
+    var inFlightSnapshotForCancelSave: MappedPCMSnapshot?
+    var inFlightEditSelectionForCancelSave: String?
     private var discardCurrentRecording = false
     public var pendingAutoStartAfterCaptureReady = false
-    private var activeDictationToken: UUID?
-    private var recordingTargetKeyboardTypeRawValue: Int?
-    private var processingTask: Task<Void, Never>?
-    private var liveSession: (any RealtimeTranscribeSessionProtocol)?
-    private var liveSessionEncounteredError: Error?
-    private var livePreviewText = ""
-    private var activeSelectedTextForEdit: String?
+    var activeDictationToken: UUID?
+    var recordingTargetKeyboardTypeRawValue: Int?
+    var processingTask: Task<Void, Never>?
+    var liveSession: (any RealtimeTranscribeSessionProtocol)?
+    var liveSessionEncounteredError: Error?
+    var livePreviewText = ""
+    var activeSelectedTextForEdit: String?
 
     // Segmented latency telemetry timestamps
     private var tapBeganAt: ContinuousClock.Instant?
     private var micStartedAt: ContinuousClock.Instant?
-    private var stopInitiatedAt: ContinuousClock.Instant?
-    private var recordedMicStartupMs: Int?
-    private var recordedFirstPartialMs: Int?
+    var stopInitiatedAt: ContinuousClock.Instant?
+    var recordedMicStartupMs: Int?
+    var recordedFirstPartialMs: Int?
 
     // Standby pre-warmed WebSocket pool (0 ms handshake on tap, 75s idle auto-expiry)
     private var standbySession: (any RealtimeTranscribeSessionProtocol)?
@@ -246,40 +251,70 @@ public final class KeyboardDictationCoordinator {
         return updated
     }
 
-    // MARK: - Undo Tracking
+    // MARK: - Undo & Last-Utterance Revision Tracking
 
     public func consumeUndo() -> KeyboardUndoAction? {
         let action = lastUndoAction
         lastUndoAction = nil
+        lastInsertedUtterance = nil
         return action
     }
 
     public func clearUndo() {
         lastUndoAction = nil
+        lastInsertedUtterance = nil
     }
 
     public func noteSingleBackspace() {
+        lastInsertedUtterance = nil
         if let action = lastUndoAction {
             lastUndoAction = action.decrementingAfterSingleBackspace()
         }
     }
 
     public func recordClearAllUndo(_ clearedText: String) {
+        lastInsertedUtterance = nil
         guard !clearedText.isEmpty else { return }
         lastUndoAction = .restoreCleared(text: clearedText)
+    }
+
+    public func resolvableLastUtteranceForRevision(
+        documentContextBeforeInput: String?,
+        hasSelection: Bool
+    ) -> String? {
+        LastUtteranceRevisionPolicy.resolvableTarget(
+            lastInsertedUtterance: lastInsertedUtterance,
+            documentContextBeforeInput: documentContextBeforeInput,
+            hasSelection: hasSelection
+        )
+    }
+
+    public func recordTrailingReplacementApplied(newText: String, replacedSuffix: String) {
+        if !newText.isEmpty {
+            lastInsertedUtterance = newText
+            lastUndoAction = .deleteInserted(count: newText.count)
+        } else {
+            lastInsertedUtterance = nil
+            lastUndoAction = .restoreCleared(text: replacedSuffix)
+        }
     }
 
     // MARK: - Recording & Streaming Lifecycle
 
     public func prepareToStartRecording(
         selectedText: String?,
-        targetKeyboardTypeRawValue: Int?
+        targetKeyboardTypeRawValue: Int?,
+        trailingReplaceTarget: String? = nil
     ) throws {
         pendingAutoStartAfterCaptureReady = false
         pcmSpool.resetForNewRecording()
         discardCurrentRecording = false
+        autoSubmitReturnOnCompletion = false
         livePreviewText = ""
-        activeSelectedTextForEdit = selectedText
+        let trimmedTrailing = trailingReplaceTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        activeTrailingReplaceTarget = trimmedTrailing.isEmpty ? nil : trailingReplaceTarget
+        let effectiveEditSource = activeTrailingReplaceTarget ?? selectedText
+        activeSelectedTextForEdit = effectiveEditSource
         activeDictationToken = UUID()
         recordingTargetKeyboardTypeRawValue = targetKeyboardTypeRawValue
         liveSessionEncounteredError = nil
@@ -298,7 +333,7 @@ public final class KeyboardDictationCoordinator {
         if let realtime = try takeOrCreateRealtimeSession(
             settings: settings,
             apiKey: keys.asrKey,
-            sourceText: selectedText
+            sourceText: effectiveEditSource
         ) {
             realtime.onDisplayTextChanged = { [weak self] text, _ in
                 Task { @MainActor in
@@ -314,7 +349,7 @@ public final class KeyboardDictationCoordinator {
                 }
             }
             liveSession = realtime
-            if selectedText != nil && settings.asrProvider != .gemini {
+            if effectiveEditSource != nil && settings.asrProvider != .gemini {
                 pipeline.prewarmCleanupEndpoint(settings: settings)
             }
         } else {
@@ -322,7 +357,15 @@ public final class KeyboardDictationCoordinator {
         }
 
         phase = .startingMic
-        onLivePreviewChanged?(selectedText != nil ? "说出修改指令…" : "正在聆听…", true)
+        let preparingPlaceholder: String
+        if activeTrailingReplaceTarget != nil {
+            preparingPlaceholder = "准备改写上句…"
+        } else if selectedText != nil {
+            preparingPlaceholder = "准备改写…"
+        } else {
+            preparingPlaceholder = "准备中…"
+        }
+        onLivePreviewChanged?(preparingPlaceholder, true)
         onRecordingDurationChanged?(0)
     }
 
@@ -334,6 +377,17 @@ public final class KeyboardDictationCoordinator {
             recordedMicStartupMs = GeminiLiveTranscribeSession.elapsedMs(since: tapStart)
         }
         phase = .recording
+        if livePreviewText.isEmpty {
+            let listeningPlaceholder: String
+            if activeTrailingReplaceTarget != nil {
+                listeningPlaceholder = "改写上句 · 说出指令…"
+            } else if activeSelectedTextForEdit != nil {
+                listeningPlaceholder = "说出修改指令…"
+            } else {
+                listeningPlaceholder = "正在聆听…"
+            }
+            onLivePreviewChanged?(listeningPlaceholder, true)
+        }
         onRecordingDurationChanged?(0)
     }
 
@@ -371,11 +425,13 @@ public final class KeyboardDictationCoordinator {
     public func handleCaptureEnded(_ reason: CaptureEndKind) {
         if discardCurrentRecording {
             discardCurrentRecording = false
+            autoSubmitReturnOnCompletion = false
             pcmSpool.discard()
             liveSession?.cancel()
             liveSession = nil
             livePreviewText = ""
             activeSelectedTextForEdit = nil
+            activeTrailingReplaceTarget = nil
             activeDictationToken = nil
             phase = .idle
             onCompletion?(.cancelledToIdle)
@@ -401,6 +457,8 @@ public final class KeyboardDictationCoordinator {
                     activeLive.cancel()
                     liveSession = nil
                     activeSelectedTextForEdit = nil
+                    activeTrailingReplaceTarget = nil
+                    autoSubmitReturnOnCompletion = false
                     phase = .idle
                     onCompletion?(.statusNotice(message: "录音被中断（\(detail)）", isError: true, autoDismissAfter: nil))
                 }
@@ -410,6 +468,8 @@ public final class KeyboardDictationCoordinator {
                 activeLive.cancel()
                 liveSession = nil
                 activeSelectedTextForEdit = nil
+                activeTrailingReplaceTarget = nil
+                autoSubmitReturnOnCompletion = false
                 phase = .idle
                 onCompletion?(.statusNotice(message: "麦克风启动失败：\(detail)", isError: true, autoDismissAfter: nil))
             }
@@ -426,6 +486,8 @@ public final class KeyboardDictationCoordinator {
             } else {
                 captured.cleanup()
                 activeSelectedTextForEdit = nil
+                activeTrailingReplaceTarget = nil
+                autoSubmitReturnOnCompletion = false
                 phase = .idle
                 onCompletion?(.statusNotice(message: "录音被中断（\(detail)）", isError: true, autoDismissAfter: nil))
             }
@@ -433,6 +495,8 @@ public final class KeyboardDictationCoordinator {
             coordLog.error("capture failed: \(detail, privacy: .public)")
             captured.cleanup()
             activeSelectedTextForEdit = nil
+            activeTrailingReplaceTarget = nil
+            autoSubmitReturnOnCompletion = false
             phase = .idle
             onCompletion?(.statusNotice(message: "麦克风启动失败：\(detail)", isError: true, autoDismissAfter: nil))
         }
@@ -450,6 +514,8 @@ public final class KeyboardDictationCoordinator {
         liveSession = nil
         livePreviewText = ""
         activeSelectedTextForEdit = nil
+        activeTrailingReplaceTarget = nil
+        autoSubmitReturnOnCompletion = false
         activeDictationToken = nil
         recordingTargetKeyboardTypeRawValue = nil
         phase = .idle
@@ -477,8 +543,17 @@ public final class KeyboardDictationCoordinator {
         recordedMicStartupMs = nil
         recordedFirstPartialMs = nil
         stopInitiatedAt = .now
+        autoSubmitReturnOnCompletion = false
         recordingTargetKeyboardTypeRawValue = targetKeyboardTypeRawValue
         let editSelection = snapshot.meta.selectedTextForEdit ?? fallbackSelectedText
+        if let stashedEdit = snapshot.meta.selectedTextForEdit,
+           !stashedEdit.isEmpty,
+           fallbackSelectedText == nil,
+           textContextProvider?().documentContextBeforeInput?.hasSuffix(stashedEdit) == true {
+            activeTrailingReplaceTarget = stashedEdit
+        } else {
+            activeTrailingReplaceTarget = nil
+        }
         submitPCM(MappedPCMSnapshot(data: snapshot.pcmData), explicitEditSelection: editSelection)
         return true
     }
@@ -528,7 +603,7 @@ public final class KeyboardDictationCoordinator {
         )
     }
 
-    private func canInsertResult(for sessionToken: UUID) -> (allowed: Bool, hasWindow: Bool) {
+    func canInsertResult(for sessionToken: UUID) -> (allowed: Bool, hasWindow: Bool) {
         let ctx = insertionContextProvider?() ?? (hasWindow: true, isSecureTextEntry: false, currentKeyboardTypeRawValue: recordingTargetKeyboardTypeRawValue)
         let allowed = InsertionSafetyPolicy.canInsert(
             hasWindow: ctx.hasWindow,
@@ -541,9 +616,18 @@ public final class KeyboardDictationCoordinator {
         return (allowed, ctx.hasWindow)
     }
 
-    private func submitPCM(_ captured: MappedPCMSnapshot, explicitEditSelection: String? = nil, isAutoFallback: Bool = false) {
+    func submitPCM(
+        _ captured: MappedPCMSnapshot,
+        explicitEditSelection: String? = nil,
+        explicitTrailingReplaceTarget: String? = nil,
+        isAutoFallback: Bool = false
+    ) {
         let editSelection = explicitEditSelection ?? activeSelectedTextForEdit
+        let trailingTarget = explicitTrailingReplaceTarget ?? activeTrailingReplaceTarget
+        let autoSubmit = autoSubmitReturnOnCompletion
         activeSelectedTextForEdit = nil
+        activeTrailingReplaceTarget = nil
+        autoSubmitReturnOnCompletion = false
 
         guard WAVEncoder.hasAudibleSpeech(captured.data) else {
             captured.cleanup()
@@ -561,6 +645,8 @@ public final class KeyboardDictationCoordinator {
 
         if isAutoFallback {
             onLivePreviewChanged?("网络重连补发中…", true)
+        } else if trailingTarget != nil {
+            onLivePreviewChanged?("正在改写上句…", true)
         } else if editSelection != nil {
             onLivePreviewChanged?("正在改写选中文本…", true)
         } else {
@@ -595,6 +681,8 @@ public final class KeyboardDictationCoordinator {
                     outcome,
                     settings: settings,
                     wasEdit: editSelection != nil,
+                    trailingReplaceTarget: trailingTarget,
+                    autoSubmitRequested: autoSubmit,
                     sessionToken: sessionToken,
                     releaseInstant: releaseInstant
                 )
@@ -624,6 +712,8 @@ public final class KeyboardDictationCoordinator {
         _ outcome: DictationOutcome,
         settings: VoketSettings,
         wasEdit: Bool,
+        trailingReplaceTarget: String?,
+        autoSubmitRequested: Bool,
         sessionToken: UUID,
         releaseInstant: ContinuousClock.Instant
     ) {
@@ -631,260 +721,134 @@ public final class KeyboardDictationCoordinator {
         failedVault.clear()
         livePreviewText = ""
         let safety = canInsertResult(for: sessionToken)
+        let targetKeyboardType = recordingTargetKeyboardTypeRawValue
         activeDictationToken = nil
         recordingTargetKeyboardTypeRawValue = nil
 
-        let text = outcome.finalText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else {
-            onCompletion?(.statusNotice(message: "未识别到有效文字", isError: false, autoDismissAfter: 2.2))
-            return
-        }
-
-        guard safety.allowed else {
-            onCompletion?(.blockedByTargetSwitch(showNoticeIfVisible: safety.hasWindow))
-            return
-        }
-
-        let insertion = Self.applyTrailingLatinSpaceIfNeeded(text, wasEdit: wasEdit, settings: settings)
-        lastUndoAction = .deleteInserted(count: insertion.count)
-
+        let textCtx = textContextProvider?()
+        let rawText = outcome.finalText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalText = formatResolvedOutput(
+            rawText,
+            wasEdit: wasEdit,
+            trailingTarget: trailingReplaceTarget,
+            settings: settings,
+            documentContextBeforeInput: textCtx?.documentContextBeforeInput,
+            targetKeyboardType: targetKeyboardType,
+            returnKeyTypeRawValue: textCtx?.returnKeyTypeRawValue
+        )
         let postStopSec = Double(GeminiLiveTranscribeSession.elapsedMs(since: releaseInstant)) / 1000.0
-        let tokSuffix = outcome.usage.map { $0.totalTokens > 0 ? " · \($0.totalTokens) tok" : "" } ?? ""
-        let verb = wasEdit ? "已改写" : "已完成"
+        deliverResolvedOutput(
+            finalText: finalText,
+            wasEdit: wasEdit,
+            trailingTarget: trailingReplaceTarget,
+            autoSubmitRequested: autoSubmitRequested,
+            returnKeyTypeRawValue: textCtx?.returnKeyTypeRawValue,
+            safety: safety,
+            waitSec: postStopSec,
+            usage: outcome.usage
+        )
+    }
+
+    func formatResolvedOutput(
+        _ rawText: String,
+        wasEdit: Bool,
+        trailingTarget: String?,
+        settings: VoketSettings,
+        documentContextBeforeInput: String?,
+        targetKeyboardType: Int?,
+        returnKeyTypeRawValue: Int?
+    ) -> String {
+        if let trailingTarget {
+            return LastUtteranceRevisionPolicy.formatReplacement(expectedSuffix: trailingTarget, rewritten: rawText)
+        }
+        return TextContextFormatter.formatForInsertion(
+            rawText,
+            wasEdit: wasEdit,
+            appendTrailingSpaceForLatin: settings.appendTrailingSpaceForLatin,
+            documentContextBeforeInput: documentContextBeforeInput,
+            keyboardTypeRawValue: targetKeyboardType,
+            returnKeyTypeRawValue: returnKeyTypeRawValue
+        )
+    }
+
+    func deliverResolvedOutput(
+        finalText: String,
+        wasEdit: Bool,
+        trailingTarget: String?,
+        autoSubmitRequested: Bool,
+        returnKeyTypeRawValue: Int?,
+        safety: (allowed: Bool, hasWindow: Bool),
+        waitSec: Double,
+        usage: TokenUsage?
+    ) {
+        if !safety.allowed {
+            onCompletion?(.blockedByTargetSwitch(showNoticeIfVisible: safety.hasWindow && !finalText.isEmpty))
+            return
+        }
+        if let trailingTarget {
+            let msg = finalText.isEmpty
+                ? "已删除上句"
+                : DictationStatusFormatter.completionMessage(
+                    waitSec: waitSec,
+                    totalTokens: usage?.totalTokens,
+                    wasEdit: true,
+                    isLastUtteranceRevision: true,
+                    autoSubmitted: false,
+                    includeHoldUndoOnboardingHint: false
+                )
+            onCompletion?(
+                .replaceTrailingText(
+                    expectedSuffix: trailingTarget,
+                    replacement: finalText,
+                    statusMessage: msg,
+                    autoDismissAfter: 2.6
+                )
+            )
+            return
+        }
+        guard !finalText.isEmpty else {
+            if wasEdit {
+                lastUndoAction = nil
+                lastInsertedUtterance = nil
+                onCompletion?(.deletedSelection(statusMessage: "已清除选中文本", autoDismissAfter: 2.4))
+            } else {
+                onCompletion?(.statusNotice(message: "未识别到有效文字", isError: false, autoDismissAfter: 2.2))
+            }
+            return
+        }
+        let shouldAutoSubmit = autoSubmitRequested
+            && !wasEdit
+            && AutoSendPolicy.isEligible(returnKeyTypeRawValue: returnKeyTypeRawValue, hasSelection: false)
+        var showHoldUndoHint = false
+        if shouldAutoSubmit {
+            lastUndoAction = nil
+            lastInsertedUtterance = nil
+        } else {
+            lastUndoAction = .deleteInserted(count: finalText.count)
+            lastInsertedUtterance = finalText
+            if !wasEdit {
+                showHoldUndoHint = configStore.consumeHoldUndoHintIfEligible()
+            }
+        }
+        let statusMessage = DictationStatusFormatter.completionMessage(
+            waitSec: waitSec,
+            totalTokens: usage?.totalTokens,
+            wasEdit: wasEdit,
+            isLastUtteranceRevision: false,
+            autoSubmitted: shouldAutoSubmit,
+            includeHoldUndoOnboardingHint: showHoldUndoHint
+        )
         onCompletion?(
             .insertedText(
-                text: insertion,
-                statusMessage: String(format: "%@ · %.2fs%@", verb, postStopSec, tokSuffix),
-                autoDismissAfter: 2.8
+                text: finalText,
+                autoSubmitReturn: shouldAutoSubmit,
+                statusMessage: statusMessage,
+                autoDismissAfter: showHoldUndoHint ? 3.6 : 2.4
             )
         )
     }
 
-    private func finalizeLiveSession(_ live: any RealtimeTranscribeSessionProtocol, captured: MappedPCMSnapshot) {
-        let settings = activeSettings
-        let editSelection = activeSelectedTextForEdit
-        let wasEdit = (editSelection != nil)
-        let sessionToken = activeDictationToken ?? UUID()
-        activeDictationToken = sessionToken
-        activeSelectedTextForEdit = nil
-        let audioSeconds = WAVEncoder.durationSeconds(pcmByteCount: captured.data.count)
-        let priorSocketError = liveSessionEncounteredError
-        liveSessionEncounteredError = nil
-        let releaseInstant = stopInitiatedAt ?? .now
-        let capturedMicMs = recordedMicStartupMs
-
-        guard !livePreviewText.isEmpty || WAVEncoder.hasAudibleSpeech(captured.data) else {
-            captured.cleanup()
-            live.cancel()
-            liveSession = nil
-            phase = .idle
-            onCompletion?(.statusNotice(message: "未检测到人声", isError: false, autoDismissAfter: 2.2))
-            return
-        }
-
-        if priorSocketError != nil, WAVEncoder.hasAudibleSpeech(captured.data) {
-            live.cancel()
-            liveSession = nil
-            livePreviewText = ""
-            submitPCM(captured, explicitEditSelection: editSelection, isAutoFallback: true)
-            return
-        }
-
-        inFlightSnapshotForCancelSave = captured
-        inFlightEditSelectionForCancelSave = editSelection
-        phase = .processing
-        if livePreviewText.isEmpty {
-            onLivePreviewChanged?(wasEdit ? "正在完成改写…" : "定稿中…", true)
-        }
-
-        let keys = configStore.resolvedAPIKeys(for: settings)
-
-        processingTask?.cancel()
-        processingTask = Task { [weak self] in
-            guard let self else {
-                captured.cleanup()
-                return
-            }
-            let result: LiveTranscribeResult
-            do {
-                result = try await live.finishAudioAndAwaitFinal(timeoutSeconds: 3.2)
-            } catch is CancellationError {
-                self.liveSession = nil
-                if self.inFlightSnapshotForCancelSave != nil {
-                    self.inFlightSnapshotForCancelSave = nil
-                    captured.cleanup()
-                }
-                self.inFlightEditSelectionForCancelSave = nil
-                self.phase = .idle
-                self.livePreviewText = ""
-                self.onCompletion?(.cancelledToIdle)
-                return
-            } catch {
-                guard !Task.isCancelled else { return }
-                self.liveSession = nil
-                self.inFlightSnapshotForCancelSave = nil
-                self.inFlightEditSelectionForCancelSave = nil
-                self.livePreviewText = ""
-                if WAVEncoder.hasAudibleSpeech(captured.data) {
-                    self.submitPCM(captured, explicitEditSelection: editSelection, isAutoFallback: true)
-                } else {
-                    captured.cleanup()
-                    self.phase = .idle
-                    self.onCompletion?(.statusNotice(message: error.localizedDescription, isError: true, autoDismissAfter: nil))
-                }
-                return
-            }
-
-            guard !Task.isCancelled else { return }
-
-            let fallbackPreview = self.livePreviewText.trimmingCharacters(in: .whitespacesAndNewlines)
-            let rawCommandText = result.finalText.isEmpty ? fallbackPreview : result.finalText
-
-            var resolvedText = rawCommandText
-            var editMs = 0
-            var editUsage: TokenUsage? = nil
-            var totalUsage = result.usage
-
-            if let selectedForEdit = editSelection,
-               !selectedForEdit.isEmpty,
-               settings.asrProvider != .gemini,
-               !rawCommandText.isEmpty {
-                self.onLivePreviewChanged?("正在按指令改写…", true)
-                let editStart = ContinuousClock.now
-                do {
-                    let edited = try await self.pipeline.applySpeakToEdit(
-                        commandText: rawCommandText,
-                        selectedText: selectedForEdit,
-                        settings: settings,
-                        keys: keys
-                    )
-                    guard !Task.isCancelled else { return }
-                    editMs = GeminiLiveTranscribeSession.elapsedMs(since: editStart)
-                    let cleaned = edited.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !cleaned.isEmpty {
-                        resolvedText = cleaned
-                    }
-                    editUsage = edited.usage
-                    totalUsage = TokenUsage.combine(result.usage, edited.usage)
-                } catch is CancellationError {
-                    self.liveSession = nil
-                    if self.inFlightSnapshotForCancelSave != nil {
-                        self.inFlightSnapshotForCancelSave = nil
-                        captured.cleanup()
-                    }
-                    self.inFlightEditSelectionForCancelSave = nil
-                    self.phase = .idle
-                    self.livePreviewText = ""
-                    self.onCompletion?(.cancelledToIdle)
-                    return
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    let failedEditMs = GeminiLiveTranscribeSession.elapsedMs(since: editStart)
-                    self.liveSession = nil
-                    self.inFlightSnapshotForCancelSave = nil
-                    self.inFlightEditSelectionForCancelSave = nil
-                    self.livePreviewText = ""
-                    self.historyStore.append(
-                        DictationHistoryEntry(
-                            providerSummary: settings.shortStatusBadge,
-                            audioSeconds: audioSeconds,
-                            asrMs: result.postStopMs,
-                            cleanupMs: failedEditMs,
-                            totalMs: result.postStopMs + failedEditMs,
-                            rawTranscript: rawCommandText,
-                            finalText: "",
-                            errorMessage: error.localizedDescription
-                        )
-                    )
-                    self.stashFailedRecordingAndNotify(
-                        pcm: captured.data,
-                        editSelection: editSelection,
-                        errorMessage: error.localizedDescription
-                    )
-                    captured.cleanup()
-                    return
-                }
-            }
-
-            let truePostStopMs = GeminiLiveTranscribeSession.elapsedMs(since: releaseInstant)
-            let capturedFirstPartialMs = self.recordedFirstPartialMs
-            // Sample physical memory right at peak finalize BEFORE releasing the spool file or spawning the next standby socket
-            let peakSessionMemoryMB = ProcessMemorySampler.currentPhysicalFootprintMB()
-
-            self.liveSession = nil
-            self.inFlightSnapshotForCancelSave = nil
-            self.inFlightEditSelectionForCancelSave = nil
-            captured.cleanup()
-            self.phase = .idle
-            self.failedVault.clear()
-            self.livePreviewText = ""
-
-            let finalText = Self.applyTrailingLatinSpaceIfNeeded(resolvedText, wasEdit: wasEdit, settings: settings)
-            let safety = self.canInsertResult(for: sessionToken)
-            self.activeDictationToken = nil
-            self.recordingTargetKeyboardTypeRawValue = nil
-
-            let liveCost = ModelPricingEstimator.estimate(
-                asrProvider: settings.asrProvider,
-                asrBaseURL: settings.asrBaseURL,
-                asrModel: settings.asrModel,
-                audioSeconds: audioSeconds,
-                asrUsage: result.usage,
-                outputCharCount: finalText.count,
-                cleanupProvider: editUsage != nil ? settings.effectiveCleanupProvider : nil,
-                cleanupBaseURL: editUsage != nil ? settings.effectiveCleanupBaseURL : nil,
-                cleanupModel: editUsage != nil ? CloudDictationPipeline.resolvedSpeakToEditModel(for: settings) : nil,
-                cleanupUsage: editUsage
-            )
-
-            let telemetry = DictationTelemetry(
-                micStartupMs: capturedMicMs,
-                firstPartialMs: capturedFirstPartialMs,
-                postStopMs: truePostStopMs,
-                residentMemoryMB: peakSessionMemoryMB
-            )
-
-            self.historyStore.append(
-                DictationHistoryEntry(
-                    providerSummary: settings.shortStatusBadge,
-                    audioSeconds: audioSeconds,
-                    asrMs: result.postStopMs,
-                    cleanupMs: editMs,
-                    totalMs: truePostStopMs,
-                    rawTranscript: rawCommandText,
-                    finalText: finalText,
-                    usage: totalUsage,
-                    cost: liveCost,
-                    telemetry: telemetry
-                )
-            )
-
-            if !safety.allowed {
-                self.onCompletion?(.blockedByTargetSwitch(showNoticeIfVisible: safety.hasWindow && !finalText.isEmpty))
-            } else if finalText.isEmpty {
-                if wasEdit {
-                    self.lastUndoAction = nil
-                    self.onCompletion?(.deletedSelection(statusMessage: "已清除选中文本", autoDismissAfter: 2.4))
-                } else {
-                    self.onCompletion?(.statusNotice(message: "未识别到有效文字", isError: false, autoDismissAfter: 2.2))
-                }
-            } else {
-                self.lastUndoAction = .deleteInserted(count: finalText.count)
-                let waitSec = Double(truePostStopMs) / 1000.0
-                let tokSuffix = totalUsage.map { $0.totalTokens > 0 ? " · \($0.totalTokens) tok" : "" } ?? ""
-                let verb = wasEdit ? "已改写" : "已完成"
-                self.onCompletion?(
-                    .insertedText(
-                        text: finalText,
-                        statusMessage: String(format: "%@ · %.2fs%@", verb, waitSec, tokSuffix),
-                        autoDismissAfter: 2.8
-                    )
-                )
-            }
-        }
-    }
-
-    private func stashFailedRecordingAndNotify(pcm: Data, editSelection: String?, errorMessage: String) {
+    func stashFailedRecordingAndNotify(pcm: Data, editSelection: String?, errorMessage: String) {
         phase = .idle
         if let meta = failedVault.save(pcmData: pcm, selectedTextForEdit: editSelection, errorSummary: errorMessage) {
             let secs = max(1, Int(meta.audioSeconds.rounded()))
@@ -894,23 +858,6 @@ public final class KeyboardDictationCoordinator {
         } else {
             onCompletion?(.statusNotice(message: errorMessage, isError: true, autoDismissAfter: nil))
         }
-    }
-
-    private static func applyTrailingLatinSpaceIfNeeded(
-        _ text: String,
-        wasEdit: Bool,
-        settings: VoketSettings
-    ) -> String {
-        guard !text.isEmpty,
-              !wasEdit,
-              settings.appendTrailingSpaceForLatin,
-              let lastScalar = text.unicodeScalars.last,
-              lastScalar.isASCII,
-              CharacterSet.alphanumerics.contains(lastScalar)
-        else {
-            return text
-        }
-        return text + " "
     }
 
     private static func durationSeconds(_ duration: Duration) -> Double {

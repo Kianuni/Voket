@@ -1234,8 +1234,9 @@ final class VoketTests: XCTestCase {
         coordinator.handleCaptureEnded(.stoppedByUser)
 
         let effect1 = await nextCompletion()
-        if case .insertedText(let text, _, _) = effect1 {
+        if case .insertedText(let text, let autoSubmit, _, _) = effect1 {
             XCTAssertEqual(text, "后天下午三点")
+            XCTAssertFalse(autoSubmit)
         } else {
             XCTFail("Expected .insertedText, got \(effect1)")
         }
@@ -1294,12 +1295,365 @@ final class VoketTests: XCTestCase {
         }
         XCTAssertTrue(coordinator.retrySavedRecording(fallbackSelectedText: nil, targetKeyboardTypeRawValue: 0))
         let effect4 = await nextCompletion()
-        if case .insertedText(let text, _, _) = effect4 {
+        if case .insertedText(let text, let autoSubmit, _, _) = effect4 {
             XCTAssertEqual(text, "断网恢复后成功上屏。")
+            XCTAssertFalse(autoSubmit)
         } else {
             XCTFail("Expected retry .insertedText, got \(effect4)")
         }
         XCTAssertNil(failedVault.peekValidMeta())
+    }
+
+    // MARK: - Keyboard Micro-Interactions (Three-Way Drag, Hold-Undo Revise, Spacebar Trackpad, Context Formatter)
+
+    func testKeyboardInteractionPoliciesTrackpadAndContextFormatting() {
+        // 1. Invisible search/URL period stripping & ASCII continuity spacing
+        XCTAssertEqual(
+            TextContextFormatter.formatForInsertion(
+                "明天天气。",
+                wasEdit: false,
+                appendTrailingSpaceForLatin: false,
+                documentContextBeforeInput: "",
+                keyboardTypeRawValue: TextContextFormatter.keyboardTypeWebSearchRawValue,
+                returnKeyTypeRawValue: TextContextFormatter.returnKeySearchRawValue
+            ),
+            "明天天气"
+        )
+        // Preserve question marks, exclamation marks, ellipsis, and version strings in search bars
+        XCTAssertEqual(TextContextFormatter.stripSearchTrailingPeriod("明天会下雨吗？"), "明天会下雨吗？")
+        XCTAssertEqual(TextContextFormatter.stripSearchTrailingPeriod("wait..."), "wait...")
+        XCTAssertEqual(TextContextFormatter.stripSearchTrailingPeriod("Voket v1.1.2"), "Voket v1.1.2")
+        XCTAssertEqual(TextContextFormatter.stripSearchTrailingPeriod("swift async await."), "swift async await")
+
+        // Normal chat box keeps sentence-final period untouched
+        XCTAssertEqual(
+            TextContextFormatter.formatForInsertion(
+                "明天下午见。",
+                wasEdit: false,
+                appendTrailingSpaceForLatin: false,
+                documentContextBeforeInput: "",
+                keyboardTypeRawValue: 0,
+                returnKeyTypeRawValue: 0
+            ),
+            "明天下午见。"
+        )
+
+        // Continuing English word after ASCII alphanumeric inserts exactly one leading space
+        XCTAssertEqual(
+            TextContextFormatter.formatForInsertion(
+                "release",
+                wasEdit: false,
+                appendTrailingSpaceForLatin: false,
+                documentContextBeforeInput: "Voket",
+                keyboardTypeRawValue: 0,
+                returnKeyTypeRawValue: 0
+            ),
+            " release"
+        )
+        // Existing trailing space does not double-space
+        XCTAssertEqual(
+            TextContextFormatter.formatForInsertion(
+                "release",
+                wasEdit: false,
+                appendTrailingSpaceForLatin: false,
+                documentContextBeforeInput: "Voket ",
+                keyboardTypeRawValue: 0,
+                returnKeyTypeRawValue: 0
+            ),
+            "release"
+        )
+        // Chinese before English does not inject unwanted space
+        XCTAssertEqual(
+            TextContextFormatter.formatForInsertion(
+                "Voket",
+                wasEdit: false,
+                appendTrailingSpaceForLatin: false,
+                documentContextBeforeInput: "试试",
+                keyboardTypeRawValue: 0,
+                returnKeyTypeRawValue: 0
+            ),
+            "Voket"
+        )
+
+        // 2. Three-way hero drag evaluation with hysteresis + Hold-Undo cancel drag
+        XCTAssertEqual(RecordDragEvaluator.evaluateHeroDrag(dx: -55, dy: 8, canAutoSend: true, currentZone: .none), .cancel)
+        // Stays latched inside hysteresis band (-38) until dragging back past -34
+        XCTAssertEqual(RecordDragEvaluator.evaluateHeroDrag(dx: -38, dy: 0, canAutoSend: true, currentZone: .cancel), .cancel)
+        XCTAssertEqual(RecordDragEvaluator.evaluateHeroDrag(dx: -20, dy: 0, canAutoSend: true, currentZone: .cancel), .none)
+        // Slide up locks hands-free mode
+        XCTAssertEqual(RecordDragEvaluator.evaluateHeroDrag(dx: 5, dy: -46, canAutoSend: true, currentZone: .none), .lock)
+        // Slide right only activates auto-send when return key is eligible
+        XCTAssertEqual(RecordDragEvaluator.evaluateHeroDrag(dx: 60, dy: 4, canAutoSend: true, currentZone: .none), .autoSend)
+        XCTAssertEqual(RecordDragEvaluator.evaluateHeroDrag(dx: 60, dy: 4, canAutoSend: false, currentZone: .none), .none)
+        XCTAssertTrue(AutoSendPolicy.isEligible(returnKeyTypeRawValue: TextContextFormatter.returnKeySendRawValue, hasSelection: false))
+        XCTAssertTrue(AutoSendPolicy.isEligible(returnKeyTypeRawValue: TextContextFormatter.returnKeySearchRawValue, hasSelection: false))
+        XCTAssertFalse(AutoSendPolicy.isEligible(returnKeyTypeRawValue: 0, hasSelection: false))
+        XCTAssertFalse(AutoSendPolicy.isEligible(returnKeyTypeRawValue: TextContextFormatter.returnKeySendRawValue, hasSelection: true))
+
+        // Hold-Undo slides right onto adjacent `×` cancel slot
+        XCTAssertTrue(RecordDragEvaluator.evaluateHoldUndoCancel(dx: 42, dy: 4, isCurrentlyCancelling: false))
+        XCTAssertTrue(RecordDragEvaluator.evaluateHoldUndoCancel(dx: 28, dy: 0, isCurrentlyCancelling: true))
+        XCTAssertFalse(RecordDragEvaluator.evaluateHoldUndoCancel(dx: 16, dy: 0, isCurrentlyCancelling: true))
+
+        // Wide-area background pan activates trackpad only on intentional horizontal drag
+        XCTAssertTrue(TrackpadPanTrigger.shouldActivate(dx: -16, dy: 5))
+        XCTAssertTrue(TrackpadPanTrigger.shouldActivate(dx: 12, dy: 6))
+        XCTAssertFalse(TrackpadPanTrigger.shouldActivate(dx: 6, dy: 2))
+        XCTAssertFalse(TrackpadPanTrigger.shouldActivate(dx: 8, dy: 16))
+
+        // Rubber-band hero drag physics & continuous proximity approach feedback
+        let midLeft = RecordDragEvaluator.computeDragFeedback(dx: -29, dy: 0, canAutoSend: true, currentZone: .none)
+        XCTAssertEqual(midLeft.zone, .none)
+        XCTAssertLessThan(midLeft.heroOffsetX, 0)
+        XCTAssertGreaterThan(midLeft.heroOffsetX, -10)
+        XCTAssertEqual(midLeft.cancelProximity, 0.5, accuracy: 0.02)
+
+        let midUp = RecordDragEvaluator.computeDragFeedback(dx: 0, dy: -26, canAutoSend: true, currentZone: .none)
+        XCTAssertEqual(midUp.zone, .none)
+        XCTAssertLessThan(midUp.heroOffsetY, 0)
+        XCTAssertEqual(midUp.lockProximity, 0.5, accuracy: 0.02)
+
+        let noAutoRight = RecordDragEvaluator.computeDragFeedback(dx: 80, dy: 0, canAutoSend: false, currentZone: .none)
+        XCTAssertEqual(noAutoRight.zone, .none)
+        XCTAssertLessThanOrEqual(noAutoRight.heroOffsetX, 3.5)
+        XCTAssertEqual(noAutoRight.autoSendProximity, 0.0)
+
+        // Concise completion status formatting & provider-aware mode cycling
+        XCTAssertEqual(
+            DictationStatusFormatter.completionMessage(
+                waitSec: 0.20,
+                totalTokens: nil,
+                wasEdit: false,
+                isLastUtteranceRevision: false,
+                autoSubmitted: false,
+                includeHoldUndoOnboardingHint: false
+            ),
+            "0.20s"
+        )
+        XCTAssertEqual(
+            DictationStatusFormatter.completionMessage(
+                waitSec: 0.20,
+                totalTokens: 141,
+                wasEdit: false,
+                isLastUtteranceRevision: false,
+                autoSubmitted: false,
+                includeHoldUndoOnboardingHint: true
+            ),
+            "0.20s · 长按撤销可改写"
+        )
+        XCTAssertEqual(
+            DictationStatusFormatter.completionMessage(
+                waitSec: 0.19,
+                totalTokens: nil,
+                wasEdit: false,
+                isLastUtteranceRevision: false,
+                autoSubmitted: true,
+                includeHoldUndoOnboardingHint: false
+            ),
+            "已提交 · 0.19s"
+        )
+        var dashSettings = VoketSettings.defaultSettings()
+        dashSettings.applyPreset(.dashscopeLiveStream)
+        XCTAssertEqual(ProviderCatalog.nextKeyboardMode(for: dashSettings), .twoStage)
+        dashSettings.pipelineMode = .twoStage
+        XCTAssertEqual(ProviderCatalog.nextKeyboardMode(for: dashSettings), .directMultimodal)
+        dashSettings.pipelineMode = .directMultimodal
+        XCTAssertEqual(ProviderCatalog.nextKeyboardMode(for: dashSettings), .realtimeStreaming)
+
+        var sfSettings = VoketSettings.defaultSettings()
+        sfSettings.applyPreset(.siliconFlowSenseVoice)
+        XCTAssertEqual(ProviderCatalog.nextKeyboardMode(for: sfSettings), .twoStage)
+
+        // 3. Selection-free last-utterance verification & leading-space preservation
+        XCTAssertEqual(
+            LastUtteranceRevisionPolicy.resolvableTarget(
+                lastInsertedUtterance: "明天下午两点见。",
+                documentContextBeforeInput: "好的，明天下午两点见。",
+                hasSelection: false
+            ),
+            "明天下午两点见。"
+        )
+        // Rejects if user moved cursor away or manually selected text
+        XCTAssertNil(
+            LastUtteranceRevisionPolicy.resolvableTarget(
+                lastInsertedUtterance: "明天下午两点见。",
+                documentContextBeforeInput: "好的，明天下午",
+                hasSelection: false
+            )
+        )
+        XCTAssertNil(
+            LastUtteranceRevisionPolicy.resolvableTarget(
+                lastInsertedUtterance: "明天下午两点见。",
+                documentContextBeforeInput: "好的，明天下午两点见。",
+                hasSelection: true
+            )
+        )
+        XCTAssertEqual(
+            LastUtteranceRevisionPolicy.formatReplacement(expectedSuffix: " release", rewritten: "launch"),
+            " launch"
+        )
+
+        // 4. Grapheme-aware UTF-16 trackpad stepping across Chinese, ASCII, surrogate pairs & ZWJ emoji
+        let familyEmoji = "👨‍👩‍👧‍👦"
+        XCTAssertEqual(familyEmoji.utf16.count, 11)
+        var trackpad = CursorTrackpadState(before: "你好\(familyEmoji)A", after: "B\n测试")
+        // Step left across 'A' (1 UTF-16), family emoji (11 UTF-16), '好' (1 UTF-16)
+        XCTAssertEqual(trackpad.step(right: false), -1)
+        XCTAssertEqual(trackpad.step(right: false), -11)
+        XCTAssertEqual(trackpad.beforeText, "你好")
+        XCTAssertEqual(trackpad.afterText, "\(familyEmoji)AB\n测试")
+        // Step right back over family emoji (11 UTF-16)
+        XCTAssertEqual(trackpad.step(right: true), 11)
+        let preview = trackpad.preview(maxSideChars: 6)
+        XCTAssertEqual(preview.prefix, "你好\(familyEmoji)")
+        XCTAssertEqual(preview.suffix, "AB↵测试")
+        XCTAssertFalse(preview.hasMoreBefore)
+        XCTAssertFalse(preview.hasMoreAfter)
+    }
+
+    @MainActor
+    func testCoordinatorHoldUndoLastUtteranceRevisionAndAutoSend() async throws {
+        let suiteName = "dev.voket.Voket.tests.interact.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let vaultDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("interact-vault-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: vaultDir) }
+
+        let keychainService = "dev.voket.Voket.tests.keychain.interact.\(UUID().uuidString)"
+        let keychain = SharedKeychain(service: keychainService, accessGroup: nil)
+        defer { _ = keychain.delete(account: CloudProviderKind.dashscope.keychainAccount) }
+
+        let configStore = VoketConfigStore(defaults: defaults, keychain: keychain)
+        var settings = VoketSettings.defaultSettings()
+        settings.applyPreset(.dashscopeLiveStream)
+        configStore.saveSettings(settings)
+        configStore.setAPIKey("sk-dash-interact-test", for: .dashscope, baseURL: settings.asrBaseURL)
+
+        let historyStore = DictationHistoryStore(defaults: defaults)
+        let failedVault = FailedDictationVault(directoryURL: vaultDir, maxAgeSeconds: 900)
+
+        let urlConfig = URLSessionConfiguration.ephemeral
+        urlConfig.protocolClasses = [MockCloudURLProtocol.self]
+        let pipeline = CloudDictationPipeline(client: CloudDictationClient(session: URLSession(configuration: urlConfig)), historyStore: historyStore)
+
+        var mockSessions: [MockRealtimeSession] = []
+        let coordinator = KeyboardDictationCoordinator(
+            configStore: configStore,
+            historyStore: historyStore,
+            failedVault: failedVault,
+            pipeline: pipeline,
+            realtimeSessionFactory: { _, _, _ in
+                let mock = MockRealtimeSession()
+                mockSessions.append(mock)
+                return mock
+            }
+        )
+
+        var mockContextBefore = "Hi "
+        var mockReturnKeyType = 0
+        var mockKeyboardType = 0
+        coordinator.insertionContextProvider = {
+            (hasWindow: true, isSecureTextEntry: false, currentKeyboardTypeRawValue: mockKeyboardType)
+        }
+        coordinator.textContextProvider = {
+            (documentContextBeforeInput: mockContextBefore, returnKeyTypeRawValue: mockReturnKeyType)
+        }
+
+        var effects: [CoordinatorCompletionEffect] = []
+        var waiter: CheckedContinuation<CoordinatorCompletionEffect, Never>?
+        coordinator.onCompletion = { effect in
+            if let activeWaiter = waiter {
+                waiter = nil
+                activeWaiter.resume(returning: effect)
+            } else {
+                effects.append(effect)
+            }
+        }
+        func nextEffect() async -> CoordinatorCompletionEffect {
+            if !effects.isEmpty {
+                return effects.removeFirst()
+            }
+            return await withCheckedContinuation { waiter = $0 }
+        }
+
+        var audiblePCM = Data(count: 16_000 * 2)
+        audiblePCM.withUnsafeMutableBytes { raw in
+            let dst = raw.bindMemory(to: Int16.self)
+            for i in 0..<dst.count { dst[i] = Int16(2400).littleEndian }
+        }
+
+        _ = coordinator.markCaptureReady()
+
+        // Step 1: Normal live dictation inserts utterance and stores `lastInsertedUtterance`
+        try coordinator.prepareToStartRecording(selectedText: nil, targetKeyboardTypeRawValue: 0)
+        mockSessions.last?.resultToReturn = LiveTranscribeResult(finalText: "明天下午两点见。", usage: nil, postStopMs: 70)
+        coordinator.noteCaptureStarted()
+        coordinator.appendCapturedAudio(audiblePCM, rms: 0.12)
+        coordinator.noteStopInitiated()
+        coordinator.handleCaptureEnded(.stoppedByUser)
+
+        let e1 = await nextEffect()
+        guard case .insertedText(let inserted1, let autoSubmit1, let status1, _) = e1 else {
+            return XCTFail("Expected .insertedText, got \(e1)")
+        }
+        XCTAssertEqual(inserted1, "明天下午两点见。")
+        XCTAssertFalse(autoSubmit1)
+        // First completion shows progressive Hold-Undo onboarding hint (max 2 times)
+        XCTAssertTrue(status1.contains("长按撤销可改写"))
+        XCTAssertTrue(configStore.consumeHoldUndoHintIfEligible())
+        XCTAssertFalse(configStore.consumeHoldUndoHintIfEligible())
+        mockContextBefore += inserted1
+
+        // Step 2: Hold-Undo voice revision replaces trailing utterance cleanly without any text selection
+        let target = try XCTUnwrap(
+            coordinator.resolvableLastUtteranceForRevision(documentContextBeforeInput: mockContextBefore, hasSelection: false)
+        )
+        XCTAssertEqual(target, "明天下午两点见。")
+
+        MockCloudURLProtocol.handler = { request in
+            let data = #"{"choices":[{"message":{"content":"See you tomorrow at 2 PM."}}],"usage":{"prompt_tokens":95,"completion_tokens":8,"total_tokens":103}}"#.data(using: .utf8)!
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
+        }
+        try coordinator.prepareToStartRecording(selectedText: nil, targetKeyboardTypeRawValue: 0, trailingReplaceTarget: target)
+        mockSessions.last?.resultToReturn = LiveTranscribeResult(finalText: "翻成英文", usage: nil, postStopMs: 65)
+        coordinator.noteCaptureStarted()
+        coordinator.appendCapturedAudio(audiblePCM, rms: 0.12)
+        coordinator.noteStopInitiated()
+        coordinator.handleCaptureEnded(.stoppedByUser)
+
+        let e2 = await nextEffect()
+        guard case .replaceTrailingText(let suffix, let replacement, _, _) = e2 else {
+            return XCTFail("Expected .replaceTrailingText, got \(e2)")
+        }
+        XCTAssertEqual(suffix, "明天下午两点见。")
+        XCTAssertEqual(replacement, "See you tomorrow at 2 PM.")
+        coordinator.recordTrailingReplacementApplied(newText: replacement, replacedSuffix: suffix)
+        // Chained revision & undo remain armed on the newly rewritten sentence!
+        XCTAssertEqual(coordinator.lastInsertedUtterance, "See you tomorrow at 2 PM.")
+        XCTAssertEqual(coordinator.lastUndoAction, .deleteInserted(count: replacement.count))
+
+        // Step 3: Slide-right auto-send in a Search box strips trailing period AND emits autoSubmitReturn = true
+        mockKeyboardType = TextContextFormatter.keyboardTypeWebSearchRawValue
+        mockReturnKeyType = TextContextFormatter.returnKeySearchRawValue
+        mockContextBefore = ""
+        try coordinator.prepareToStartRecording(selectedText: nil, targetKeyboardTypeRawValue: mockKeyboardType)
+        coordinator.autoSubmitReturnOnCompletion = true
+        mockSessions.last?.resultToReturn = LiveTranscribeResult(finalText: "明天北京天气。", usage: nil, postStopMs: 60)
+        coordinator.noteCaptureStarted()
+        coordinator.appendCapturedAudio(audiblePCM, rms: 0.12)
+        coordinator.noteStopInitiated()
+        coordinator.handleCaptureEnded(.stoppedByUser)
+
+        let e3 = await nextEffect()
+        guard case .insertedText(let searchQuery, let autoSubmit3, _, _) = e3 else {
+            return XCTFail("Expected search .insertedText, got \(e3)")
+        }
+        XCTAssertEqual(searchQuery, "明天北京天气")
+        XCTAssertTrue(autoSubmit3)
+        XCTAssertNil(coordinator.lastInsertedUtterance)
+        XCTAssertNil(coordinator.lastUndoAction)
     }
 
     // MARK: - 90-Second Disk-Spooled `mmap` Memory Guard & Real `WKWebView` AudioWorklet Engine Verification

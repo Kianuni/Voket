@@ -105,8 +105,8 @@ extension VoketKeyboardViewController {
 
         modePill.translatesAutoresizingMaskIntoConstraints = false
         modePill.setSelectedMode(coordinator.activeSettings.pipelineMode, animated: false)
-        modePill.onSelectMode = { [weak self] mode in
-            self?.handleModeSwitch(mode)
+        modePill.onCycleMode = { [weak self] in
+            self?.handleModeCycle()
         }
 
         dismissButton.backgroundColor = UIColor { traits in
@@ -133,10 +133,11 @@ extension VoketKeyboardViewController {
         dismissButton.addTarget(self, action: #selector(dismissKeyboardTapped), for: .touchUpInside)
         addTactileFeedback(to: dismissButton)
 
-        let swipeDown = UISwipeGestureRecognizer(target: self, action: #selector(handleBackgroundSwipeDown))
-        swipeDown.direction = .down
-        swipeDown.delegate = self
-        view.addGestureRecognizer(swipeDown)
+        let backgroundPan = UIPanGestureRecognizer(target: self, action: #selector(handleBackgroundPan(_:)))
+        backgroundPan.maximumNumberOfTouches = 1
+        backgroundPan.cancelsTouchesInView = false
+        backgroundPan.delegate = self
+        view.addGestureRecognizer(backgroundPan)
 
         topCaptionLabel.font = .systemFont(ofSize: 13, weight: .medium)
         topCaptionLabel.textColor = mutedCaptionColor
@@ -163,6 +164,15 @@ extension VoketKeyboardViewController {
         livePreviewDot.layer.cornerRadius = 3
         livePreviewDot.translatesAutoresizingMaskIntoConstraints = false
 
+        liveLockIconView.image = UIImage(
+            systemName: "lock.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+        )
+        liveLockIconView.tintColor = .label
+        liveLockIconView.alpha = 0
+        liveLockIconView.isUserInteractionEnabled = false
+        liveLockIconView.translatesAutoresizingMaskIntoConstraints = false
+
         livePreviewLabel.font = .systemFont(ofSize: 13.5, weight: .regular)
         livePreviewLabel.textColor = .label
         livePreviewLabel.numberOfLines = 2
@@ -176,15 +186,23 @@ extension VoketKeyboardViewController {
         liveTimerLabel.translatesAutoresizingMaskIntoConstraints = false
 
         livePreviewCard.addSubview(livePreviewDot)
+        livePreviewCard.addSubview(liveLockIconView)
         livePreviewCard.addSubview(livePreviewLabel)
         livePreviewCard.addSubview(liveTimerLabel)
 
         configureDockCircleButton(undoButton, systemName: "arrow.uturn.backward", pointSize: 15)
-        undoButton.addTarget(self, action: #selector(undoTapped), for: .touchUpInside)
+        undoButton.addTarget(self, action: #selector(undoTouchDown(_:forEvent:)), for: .touchDown)
+        undoButton.addTarget(self, action: #selector(undoTouchDrag(_:forEvent:)), for: [.touchDragInside, .touchDragOutside])
+        undoButton.addTarget(self, action: #selector(undoTouchUpInside), for: .touchUpInside)
+        undoButton.addTarget(self, action: #selector(undoTouchUpOutsideOrCancel), for: [.touchUpOutside, .touchCancel])
         addTactileFeedback(to: undoButton)
 
         configureDockCircleButton(spaceOrRetryButton, systemName: "space", pointSize: 15)
-        spaceOrRetryButton.addTarget(self, action: #selector(spaceOrRetryTapped), for: .touchUpInside)
+        spaceOrRetryButton.hitEdgeInsets = UIEdgeInsets(top: -8, left: -4, bottom: -8, right: -6)
+        spaceOrRetryButton.addTarget(self, action: #selector(spaceTouchDown(_:forEvent:)), for: .touchDown)
+        spaceOrRetryButton.addTarget(self, action: #selector(spaceTouchDrag(_:forEvent:)), for: [.touchDragInside, .touchDragOutside])
+        spaceOrRetryButton.addTarget(self, action: #selector(spaceTouchUpInside), for: .touchUpInside)
+        spaceOrRetryButton.addTarget(self, action: #selector(spaceTouchUpOutsideOrCancel), for: [.touchUpOutside, .touchCancel])
         addTactileFeedback(to: spaceOrRetryButton)
 
         configureDockCircleButton(cancelButton, systemName: "xmark", pointSize: 14.5)
@@ -208,7 +226,8 @@ extension VoketKeyboardViewController {
         recordButton.layer.shadowRadius = 10
         recordButton.layer.shadowOffset = CGSize(width: 0, height: 4)
         recordButton.translatesAutoresizingMaskIntoConstraints = false
-        recordButton.addTarget(self, action: #selector(recordTouchDown), for: .touchDown)
+        recordButton.addTarget(self, action: #selector(recordTouchDown(_:forEvent:)), for: .touchDown)
+        recordButton.addTarget(self, action: #selector(recordTouchDrag(_:forEvent:)), for: [.touchDragInside, .touchDragOutside])
         recordButton.addTarget(self, action: #selector(recordTouchUp), for: [.touchUpInside, .touchUpOutside])
         recordButton.addTarget(self, action: #selector(recordTouchCancel), for: .touchCancel)
 
@@ -288,6 +307,9 @@ extension VoketKeyboardViewController {
             livePreviewDot.widthAnchor.constraint(equalToConstant: 6),
             livePreviewDot.heightAnchor.constraint(equalToConstant: 6),
 
+            liveLockIconView.centerXAnchor.constraint(equalTo: livePreviewDot.centerXAnchor),
+            liveLockIconView.centerYAnchor.constraint(equalTo: livePreviewDot.centerYAnchor),
+
             livePreviewLabel.leadingAnchor.constraint(equalTo: livePreviewDot.trailingAnchor, constant: 9),
             livePreviewLabel.trailingAnchor.constraint(equalTo: liveTimerLabel.leadingAnchor, constant: -9),
             livePreviewLabel.centerYAnchor.constraint(equalTo: livePreviewCard.centerYAnchor),
@@ -349,9 +371,30 @@ extension VoketKeyboardViewController {
     func refreshLayerBorders() {
         livePreviewCard.layer.borderColor = subtleBorderColor.cgColor
         recordButton.layer.borderColor = heroSpecularRimColor.cgColor
+        modePill.layer.borderColor = subtleBorderColor.cgColor
         for key in [dismissButton, undoButton, spaceOrRetryButton, cancelButton, backspaceButton, returnButton] {
             key.layer.borderColor = subtleBorderColor.cgColor
         }
+    }
+
+    func startRecordingDotPulse() {
+        guard !UIAccessibility.isReduceMotionEnabled else {
+            stopRecordingDotPulse()
+            return
+        }
+        guard livePreviewDot.layer.animation(forKey: "voketDotPulse") == nil else { return }
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 1.0
+        pulse.toValue = 0.28
+        pulse.duration = 0.85
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        livePreviewDot.layer.add(pulse, forKey: "voketDotPulse")
+    }
+
+    func stopRecordingDotPulse() {
+        livePreviewDot.layer.removeAnimation(forKey: "voketDotPulse")
     }
 
     private func configureDockCircleButton(_ button: UIButton, systemName: String, pointSize: CGFloat) {
@@ -481,23 +524,26 @@ extension VoketKeyboardViewController {
 
         let phase = coordinator.phase
         let isFocusedVoiceMode = (phase == .startingMic || phase == .recording || phase == .processing)
-        if isFocusedVoiceMode {
+        let showTopPreviewCard = isFocusedVoiceMode || isTrackpadMode
+        if showTopPreviewCard {
             transientCaptionTimer?.invalidate()
             transientCaptionTimer = nil
         }
         let isCapturingVoice = (phase == .startingMic || phase == .recording)
+        let showAutoSendCue = isCapturingVoice && isTrackingHeroHold && canAutoSendForActiveHold && !isHandsFreeLocked
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
         let hasCaption = (topCaptionLabel.text?.isEmpty == false)
-        let showErrorBanner = !isFocusedVoiceMode && isShowingErrorCaption && hasCaption
+        let showErrorBanner = !showTopPreviewCard && isShowingErrorCaption && hasCaption
 
-        topCaptionLabel.isUserInteractionEnabled = !isFocusedVoiceMode && hasCaption
-        modePill.isUserInteractionEnabled = !isFocusedVoiceMode && !showErrorBanner
+        topCaptionLabel.isUserInteractionEnabled = !showTopPreviewCard && hasCaption
+        modePill.isUserInteractionEnabled = !showTopPreviewCard && !showErrorBanner
         captionTrailingToModePill?.isActive = !showErrorBanner
         captionTrailingToDismiss?.isActive = showErrorBanner
 
         let applyVisuals = {
             self.recordButton.backgroundColor = phase == .loading ? UIColor.systemGray3 : self.primaryInkBackground
             self.recordButton.isEnabled = (phase != .loading)
+            self.recordButton.alpha = self.isTrackpadMode ? 0.35 : 1.0
 
             self.micIconView.alpha = isFocusedVoiceMode ? 0 : 1
             self.insideWaveformView.alpha = isCapturingVoice ? 1 : 0
@@ -507,22 +553,71 @@ extension VoketKeyboardViewController {
                 self.recordSpinner.stopAnimating()
             }
 
-            let chromeAlpha: CGFloat = isFocusedVoiceMode ? 0 : 1
-            self.brandStack.alpha = (isFocusedVoiceMode || hasCaption) ? 0 : 1
-            self.topCaptionLabel.alpha = (!isFocusedVoiceMode && hasCaption) ? 1 : 0
-            self.modePill.alpha = showErrorBanner ? 0 : chromeAlpha
-            self.dismissButton.alpha = chromeAlpha
+            let topChromeAlpha: CGFloat = showTopPreviewCard ? 0 : 1
+            let dockChromeAlpha: CGFloat = (isFocusedVoiceMode || self.isTrackpadMode) ? 0 : 1
+            self.brandStack.alpha = (showTopPreviewCard || hasCaption) ? 0 : 1
+            self.topCaptionLabel.alpha = (!showTopPreviewCard && hasCaption) ? 1 : 0
+            self.modePill.alpha = showErrorBanner ? 0 : topChromeAlpha
+            self.dismissButton.alpha = topChromeAlpha
 
-            self.livePreviewCard.alpha = isFocusedVoiceMode ? 1 : 0
-            self.livePreviewCard.transform = (isFocusedVoiceMode || reduceMotion)
+            self.livePreviewCard.alpha = showTopPreviewCard ? 1 : 0
+            if self.activeDragZone == .none && !self.isCancellingUndoRevise {
+                self.livePreviewCard.layer.borderColor = self.subtleBorderColor.cgColor
+            }
+            self.livePreviewCard.transform = (showTopPreviewCard || reduceMotion)
                 ? .identity
                 : CGAffineTransform(scaleX: 0.96, y: 0.96)
-            self.livePreviewDot.alpha = isCapturingVoice ? 1 : 0.35
+            if self.isTrackpadMode {
+                self.stopRecordingDotPulse()
+                self.livePreviewDot.alpha = 0
+                self.liveLockIconView.alpha = 0
+                self.liveLockIconView.transform = .identity
+            } else if isCapturingVoice && self.isHandsFreeLocked {
+                self.stopRecordingDotPulse()
+                self.livePreviewDot.alpha = 0
+                self.liveLockIconView.tintColor = .label
+                self.liveLockIconView.alpha = 1
+                self.liveLockIconView.transform = .identity
+            } else if phase == .recording {
+                self.livePreviewDot.backgroundColor = .label
+                self.livePreviewDot.alpha = 1.0
+                self.liveLockIconView.alpha = 0
+                self.liveLockIconView.transform = .identity
+                self.startRecordingDotPulse()
+            } else if phase == .startingMic {
+                self.stopRecordingDotPulse()
+                self.livePreviewDot.backgroundColor = self.mutedCaptionColor
+                self.livePreviewDot.alpha = 0.45
+                self.liveLockIconView.alpha = 0
+                self.liveLockIconView.transform = .identity
+            } else {
+                self.stopRecordingDotPulse()
+                self.livePreviewDot.backgroundColor = self.mutedCaptionColor
+                self.livePreviewDot.alpha = 0.35
+                self.liveLockIconView.alpha = 0
+                self.liveLockIconView.transform = .identity
+            }
 
-            self.undoButton.alpha = isFocusedVoiceMode ? 0 : (self.coordinator.lastUndoAction != nil ? 1.0 : 0.38)
+            if self.isHoldingUndoToRevise && isCapturingVoice {
+                self.undoButton.alpha = 1.0
+            } else {
+                self.undoButton.alpha = (isFocusedVoiceMode || self.isTrackpadMode) ? 0 : (self.coordinator.lastUndoAction != nil ? 1.0 : 0.38)
+            }
             self.spaceOrRetryButton.alpha = isFocusedVoiceMode ? 0 : 1
-            self.backspaceButton.alpha = chromeAlpha
-            self.returnButton.alpha = chromeAlpha
+            self.backspaceButton.alpha = dockChromeAlpha
+            if showAutoSendCue {
+                self.returnButton.alpha = self.activeDragZone == .autoSend ? 1.0 : 0.55
+                let baseShift = CGAffineTransform(translationX: RecordDragEvaluator.symmetricReturnInwardOffsetX, y: 0)
+                if self.activeDragZone == .autoSend && !reduceMotion {
+                    self.returnButton.transform = baseShift.scaledBy(x: 1.16, y: 1.16)
+                } else {
+                    self.returnButton.transform = baseShift
+                }
+            } else {
+                self.returnButton.alpha = dockChromeAlpha
+                self.returnButton.transform = .identity
+            }
+            self.returnButton.isUserInteractionEnabled = (phase == .idle || phase == .loading) && !self.isTrackpadMode
 
             self.cancelButton.alpha = isCapturingVoice ? 1 : 0
             self.haloRingView.alpha = isCapturingVoice ? 1 : 0
@@ -548,12 +643,21 @@ extension VoketKeyboardViewController {
 
     func updateUtilityButtons() {
         let isIdle = (coordinator.phase == .idle)
-        undoButton.isEnabled = isIdle && coordinator.lastUndoAction != nil
-        if isIdle {
-            undoButton.alpha = undoButton.isEnabled ? 1.0 : 0.38
+        if !isHoldingUndoToRevise {
+            undoButton.isEnabled = isIdle && !isTrackpadMode && coordinator.lastUndoAction != nil
+            if isIdle && !isTrackpadMode {
+                undoButton.alpha = undoButton.isEnabled ? 1.0 : 0.38
+            }
         }
 
-        if isIdle && coordinator.failedVault.peekValidMeta() != nil {
+        if isTrackpadMode {
+            spaceOrRetryButton.setImage(
+                UIImage(systemName: "space", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)),
+                for: .normal
+            )
+            spaceOrRetryButton.backgroundColor = primaryInkBackground
+            spaceOrRetryButton.tintColor = primaryInkForeground
+        } else if isIdle && coordinator.failedVault.peekValidMeta() != nil {
             spaceOrRetryButton.setImage(
                 UIImage(systemName: "arrow.clockwise", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)),
                 for: .normal

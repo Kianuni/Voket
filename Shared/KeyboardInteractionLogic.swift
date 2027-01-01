@@ -1,0 +1,396 @@
+import CoreGraphics
+import Foundation
+
+// MARK: - Invisible Context-Aware Formatting (Search Punctuation & Latin Continuity)
+
+public enum TextContextFormatter {
+    // Raw values from UIKit's UIKeyboardType & UIReturnKeyType (kept pure so macOS VoketCoreTests can test directly)
+    public static let keyboardTypeURLRawValue = 3
+    public static let keyboardTypeWebSearchRawValue = 10
+
+    public static let returnKeyGoRawValue = 1
+    public static let returnKeyGoogleRawValue = 3
+    public static let returnKeySearchRawValue = 6
+    public static let returnKeySendRawValue = 7
+    public static let returnKeyYahooRawValue = 8
+    public static let returnKeyDoneRawValue = 9
+
+    /// Returns `true` for search bars and browser URL bars where a trailing full-stop period feels unnatural.
+    public static func isSearchOrURLContext(keyboardTypeRawValue: Int?, returnKeyTypeRawValue: Int?) -> Bool {
+        if let kb = keyboardTypeRawValue,
+           kb == keyboardTypeURLRawValue || kb == keyboardTypeWebSearchRawValue {
+            return true
+        }
+        if let ret = returnKeyTypeRawValue,
+           ret == returnKeySearchRawValue || ret == returnKeyGoogleRawValue || ret == returnKeyYahooRawValue {
+            return true
+        }
+        return false
+    }
+
+    /// Strips a single trailing full-stop (`。` or isolated `.`) in search/URL fields while preserving `?`, `!`, `...`, and decimals/versions.
+    public static func stripSearchTrailingPeriod(_ text: String) -> String {
+        guard !text.isEmpty else { return text }
+        if text.hasSuffix("。") {
+            let trimmed = String(text.dropLast())
+            return trimmed.hasSuffix("。") ? text : trimmed
+        }
+        if text.hasSuffix(".") {
+            let withoutDot = String(text.dropLast())
+            guard !withoutDot.isEmpty, !withoutDot.hasSuffix(".") else {
+                return text
+            }
+            return withoutDot
+        }
+        return text
+    }
+
+    /// Inserts a single leading space when continuing ASCII alphanumeric text immediately after an ASCII word/number.
+    public static func applyLeadingLatinSpaceIfNeeded(
+        _ text: String,
+        documentContextBeforeInput: String?
+    ) -> String {
+        guard !text.isEmpty,
+              let before = documentContextBeforeInput,
+              let prevScalar = before.unicodeScalars.last,
+              let nextScalar = text.unicodeScalars.first,
+              isASCIIAlphanumeric(prevScalar),
+              isASCIIAlphanumeric(nextScalar)
+        else {
+            return text
+        }
+        return " " + text
+    }
+
+    /// Combined zero-config formatting applied right before inserting fresh dictation into the host field.
+    public static func formatForInsertion(
+        _ text: String,
+        wasEdit: Bool,
+        appendTrailingSpaceForLatin: Bool,
+        documentContextBeforeInput: String?,
+        keyboardTypeRawValue: Int?,
+        returnKeyTypeRawValue: Int?
+    ) -> String {
+        guard !text.isEmpty else { return text }
+        guard !wasEdit else { return text }
+
+        var result = text
+        if isSearchOrURLContext(keyboardTypeRawValue: keyboardTypeRawValue, returnKeyTypeRawValue: returnKeyTypeRawValue) {
+            result = stripSearchTrailingPeriod(result)
+        }
+        result = applyLeadingLatinSpaceIfNeeded(result, documentContextBeforeInput: documentContextBeforeInput)
+
+        if appendTrailingSpaceForLatin,
+           !isSearchOrURLContext(keyboardTypeRawValue: keyboardTypeRawValue, returnKeyTypeRawValue: returnKeyTypeRawValue),
+           let lastScalar = result.unicodeScalars.last,
+           isASCIIAlphanumeric(lastScalar) {
+            result += " "
+        }
+        return result
+    }
+
+    private static func isASCIIAlphanumeric(_ scalar: UnicodeScalar) -> Bool {
+        scalar.isASCII && CharacterSet.alphanumerics.contains(scalar)
+    }
+}
+
+// MARK: - Selection-Free Last-Utterance Voice Revision Policy
+
+public enum LastUtteranceRevisionPolicy {
+    /// Returns the exact trailing string eligible for voice revision only when the cursor is verified
+    /// to sit immediately after the last dictated utterance and no manual selection overrides it.
+    public static func resolvableTarget(
+        lastInsertedUtterance: String?,
+        documentContextBeforeInput: String?,
+        hasSelection: Bool
+    ) -> String? {
+        guard !hasSelection,
+              let utterance = lastInsertedUtterance,
+              !utterance.isEmpty,
+              let before = documentContextBeforeInput,
+              before.hasSuffix(utterance)
+        else {
+            return nil
+        }
+        return utterance
+    }
+
+    /// Preserves a leading boundary space if the original utterance carried one from ASCII continuity.
+    public static func formatReplacement(expectedSuffix: String, rewritten: String) -> String {
+        let cleaned = rewritten.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return "" }
+        if expectedSuffix.hasPrefix(" "), !cleaned.hasPrefix(" ") {
+            return " " + cleaned
+        }
+        return cleaned
+    }
+}
+
+// MARK: - Auto-Send Eligibility & Three-Way Hero Drag Math
+
+public enum AutoSendPolicy {
+    /// Slide-right-to-send is enabled only when the host explicitly declares a commit-style return key
+    /// (Send, Search, Google, Yahoo, Go, Done) and no text is currently selected for editing.
+    public static func isEligible(returnKeyTypeRawValue: Int?, hasSelection: Bool) -> Bool {
+        guard !hasSelection, let raw = returnKeyTypeRawValue else { return false }
+        switch raw {
+        case TextContextFormatter.returnKeyGoRawValue,
+             TextContextFormatter.returnKeyGoogleRawValue,
+             TextContextFormatter.returnKeySearchRawValue,
+             TextContextFormatter.returnKeySendRawValue,
+             TextContextFormatter.returnKeyYahooRawValue,
+             TextContextFormatter.returnKeyDoneRawValue:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public static func actionCaption(for returnKeyTypeRawValue: Int?) -> String {
+        switch returnKeyTypeRawValue {
+        case TextContextFormatter.returnKeySendRawValue:
+            return "松手直发"
+        case TextContextFormatter.returnKeySearchRawValue,
+             TextContextFormatter.returnKeyGoogleRawValue,
+             TextContextFormatter.returnKeyYahooRawValue:
+            return "松手直搜"
+        case TextContextFormatter.returnKeyGoRawValue:
+            return "松手前往"
+        case TextContextFormatter.returnKeyDoneRawValue:
+            return "松手完成"
+        default:
+            return "松手提交"
+        }
+    }
+}
+
+public enum RecordDragZone: Equatable, Sendable {
+    case none
+    case cancel
+    case lock
+    case autoSend
+}
+
+public struct HeroDragFeedback: Equatable, Sendable {
+    public let zone: RecordDragZone
+    public let heroOffsetX: CGFloat
+    public let heroOffsetY: CGFloat
+    public let cancelProximity: CGFloat
+    public let autoSendProximity: CGFloat
+    public let lockProximity: CGFloat
+}
+
+public enum RecordDragEvaluator {
+    public static let cancelEnterX: CGFloat = -48
+    public static let cancelExitX: CGFloat = -34
+    public static let autoSendEnterX: CGFloat = 52
+    public static let autoSendExitX: CGFloat = 36
+    public static let lockEnterY: CGFloat = -40
+    public static let undoCancelEnterX: CGFloat = 38
+    public static let undoCancelExitX: CGFloat = 24
+    /// Exact horizontal shift (-(dockKeySize 42 + pairSpacing 8)) that slides the right Return button
+    /// into the mirror position of the left Cancel button during hold-to-talk.
+    public static let symmetricReturnInwardOffsetX: CGFloat = -50
+
+    /// Evaluates the active thumb drag zone from the center hero record button with hysteresis to avoid boundary jitter.
+    public static func evaluateHeroDrag(
+        dx: CGFloat,
+        dy: CGFloat,
+        canAutoSend: Bool,
+        currentZone: RecordDragZone
+    ) -> RecordDragZone {
+        // Lock triggers immediately when dragging clearly upward toward the live preview card.
+        if dy <= lockEnterY && abs(dy) > abs(dx) * 1.15 {
+            return .lock
+        }
+
+        // Hysteresis for currently latched horizontal zones
+        if currentZone == .cancel {
+            return dx <= cancelExitX ? .cancel : .none
+        }
+        if currentZone == .autoSend {
+            return (canAutoSend && dx >= autoSendExitX) ? .autoSend : .none
+        }
+
+        if dx <= cancelEnterX && abs(dx) >= abs(dy) * 0.85 {
+            return .cancel
+        }
+        if canAutoSend && dx >= autoSendEnterX && abs(dx) >= abs(dy) * 0.85 {
+            return .autoSend
+        }
+        return .none
+    }
+
+    /// Computes both the latched drag zone and continuous damped follow / approach progress (`0...1`)
+    /// so the hero capsule, left cancel target, right auto-send target, and top lock icon feel physically alive.
+    public static func computeDragFeedback(
+        dx: CGFloat,
+        dy: CGFloat,
+        canAutoSend: Bool,
+        currentZone: RecordDragZone
+    ) -> HeroDragFeedback {
+        let nextZone = evaluateHeroDrag(dx: dx, dy: dy, canAutoSend: canAutoSend, currentZone: currentZone)
+
+        let maxRightX: CGFloat = canAutoSend ? 10.0 : 3.5
+        let maxLeftX: CGFloat = 10.0
+        let heroOffsetX: CGFloat = dx >= 0
+            ? maxRightX * CGFloat(tanh(Double(dx) / 60.0))
+            : -maxLeftX * CGFloat(tanh(Double(-dx) / 60.0))
+        let heroOffsetY: CGFloat = dy < 0
+            ? -6.0 * CGFloat(tanh(Double(-dy) / 50.0))
+            : 0
+
+        let cancelProximity: CGFloat
+        if nextZone == .cancel {
+            cancelProximity = 1.0
+        } else if dx < -10 && abs(dx) >= abs(dy) * 0.7 {
+            cancelProximity = min(1.0, max(0.0, (-dx - 10.0) / (abs(cancelEnterX) - 10.0)))
+        } else {
+            cancelProximity = 0.0
+        }
+
+        let autoSendProximity: CGFloat
+        if nextZone == .autoSend {
+            autoSendProximity = 1.0
+        } else if canAutoSend && dx > 10 && abs(dx) >= abs(dy) * 0.7 {
+            autoSendProximity = min(1.0, max(0.0, (dx - 10.0) / (autoSendEnterX - 10.0)))
+        } else {
+            autoSendProximity = 0.0
+        }
+
+        let lockProximity: CGFloat
+        if nextZone == .lock {
+            lockProximity = 1.0
+        } else if dy < -12 && abs(dy) > abs(dx) {
+            lockProximity = min(1.0, max(0.0, (-dy - 12.0) / (abs(lockEnterY) - 12.0)))
+        } else {
+            lockProximity = 0.0
+        }
+
+        return HeroDragFeedback(
+            zone: nextZone,
+            heroOffsetX: heroOffsetX,
+            heroOffsetY: heroOffsetY,
+            cancelProximity: cancelProximity,
+            autoSendProximity: autoSendProximity,
+            lockProximity: lockProximity
+        )
+    }
+
+    /// Evaluates right-drag cancellation while holding the bottom-left Undo button (sliding onto the adjacent `×` cancel slot).
+    public static func evaluateHoldUndoCancel(dx: CGFloat, dy: CGFloat, isCurrentlyCancelling: Bool) -> Bool {
+        if isCurrentlyCancelling {
+            return dx >= undoCancelExitX
+        }
+        return dx >= undoCancelEnterX && abs(dx) >= abs(dy) * 0.8
+    }
+}
+
+// MARK: - Concise Completion Status & Progressive Hold-Undo Onboarding
+
+public enum DictationStatusFormatter {
+    public static let holdUndoHintMaxShows = 2
+
+    public static func completionMessage(
+        waitSec: Double,
+        totalTokens: Int?,
+        wasEdit: Bool,
+        isLastUtteranceRevision: Bool,
+        autoSubmitted: Bool,
+        includeHoldUndoOnboardingHint: Bool
+    ) -> String {
+        let timeStr = String(format: "%.2fs", waitSec)
+        let tokSuffix = (totalTokens ?? 0) > 0 ? " · \(totalTokens!) tok" : ""
+
+        if isLastUtteranceRevision {
+            return "已改写上句 · \(timeStr)\(tokSuffix)"
+        }
+        if autoSubmitted {
+            return "已提交 · \(timeStr)\(tokSuffix)"
+        }
+        if wasEdit {
+            return "已改写 · \(timeStr)\(tokSuffix)"
+        }
+        if includeHoldUndoOnboardingHint {
+            return "\(timeStr) · 长按撤销可改写"
+        }
+        return "\(timeStr)\(tokSuffix)"
+    }
+}
+
+// MARK: - Wide-Area Horizontal Trackpad Activation
+
+public enum TrackpadPanTrigger {
+    public static let activationDistanceX: CGFloat = 10
+
+    /// Starts wide-area background cursor scrubbing only on an intentional horizontal pan.
+    public static func shouldActivate(dx: CGFloat, dy: CGFloat) -> Bool {
+        abs(dx) >= activationDistanceX && abs(dx) >= abs(dy) * 1.25
+    }
+}
+
+// MARK: - Grapheme-Aware Spacebar Trackpad & Top-Bar Cursor Magnifier
+
+public struct CursorTrackpadPreview: Equatable, Sendable {
+    public let prefix: String
+    public let suffix: String
+    public let hasMoreBefore: Bool
+    public let hasMoreAfter: Bool
+}
+
+public struct CursorTrackpadState: Sendable {
+    public private(set) var beforeText: String
+    public private(set) var afterText: String
+
+    public init(before: String?, after: String?) {
+        self.beforeText = before ?? ""
+        self.afterText = after ?? ""
+    }
+
+    public mutating func sync(before: String?, after: String?) {
+        self.beforeText = before ?? ""
+        self.afterText = after ?? ""
+    }
+
+    /// Moves the optimistic cursor by 1 visible grapheme cluster and returns the exact UTF-16 offset
+    /// to pass into `UITextDocumentProxy.adjustTextPosition(byCharacterOffset:)`.
+    /// Returns `nil` when already at the known document boundary.
+    public mutating func step(right: Bool) -> Int? {
+        if right {
+            guard !afterText.isEmpty else { return nil }
+            let nextEnd = afterText.index(after: afterText.startIndex)
+            let cluster = afterText[afterText.startIndex..<nextEnd]
+            let utf16Count = cluster.utf16.count
+            beforeText.append(contentsOf: cluster)
+            afterText.removeSubrange(afterText.startIndex..<nextEnd)
+            return utf16Count
+        } else {
+            guard !beforeText.isEmpty else { return nil }
+            let prevStart = beforeText.index(before: beforeText.endIndex)
+            let cluster = beforeText[prevStart..<beforeText.endIndex]
+            let utf16Count = cluster.utf16.count
+            afterText.insert(contentsOf: cluster, at: afterText.startIndex)
+            beforeText.removeSubrange(prevStart..<beforeText.endIndex)
+            return -utf16Count
+        }
+    }
+
+    /// Produces a clean single-line slice around the caret for rendering inside the top preview card.
+    public func preview(maxSideChars: Int = 11) -> CursorTrackpadPreview {
+        let sanitizedBefore = beforeText.replacingOccurrences(of: "\n", with: "↵")
+        let sanitizedAfter = afterText.replacingOccurrences(of: "\n", with: "↵")
+
+        let hasMoreBefore = sanitizedBefore.count > maxSideChars
+        let hasMoreAfter = sanitizedAfter.count > maxSideChars
+
+        let prefix = hasMoreBefore ? String(sanitizedBefore.suffix(maxSideChars)) : sanitizedBefore
+        let suffix = hasMoreAfter ? String(sanitizedAfter.prefix(maxSideChars)) : sanitizedAfter
+
+        return CursorTrackpadPreview(
+            prefix: prefix,
+            suffix: suffix,
+            hasMoreBefore: hasMoreBefore,
+            hasMoreAfter: hasMoreAfter
+        )
+    }
+}
