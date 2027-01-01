@@ -75,8 +75,12 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
     private let modePill = VoketModePill()
     private let dismissButton = UIButton(type: .custom)
 
-    // Upper breathing stage: subtle status caption (idle) <-> frosted glass live preview card (speaking)
+    // Upper compact stage: in-place morph between [Brand / Status / Error Banner + Mode + Dismiss] and [Frosted Live Preview Card]
     private let topCaptionLabel = UILabel()
+    private var captionTrailingToModePill: NSLayoutConstraint?
+    private var captionTrailingToDismiss: NSLayoutConstraint?
+    private var isShowingErrorCaption = false
+    private var transientCaptionTimer: Timer?
     private let livePreviewCard = UIView()
     private let livePreviewDot = UIView()
     private let livePreviewLabel = UILabel()
@@ -197,6 +201,8 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         super.viewWillDisappear(animated)
         activeDictationToken = nil
         pendingAutoStartAfterCaptureReady = false
+        transientCaptionTimer?.invalidate()
+        transientCaptionTimer = nil
         stopBackspaceTimers()
         tearDownStandbySession()
         if capture.isCapturing {
@@ -442,7 +448,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         activeSettings = updated
         modePill.setSelectedMode(newMode, animated: true)
         prewarmStandbyIfNeeded()
-        updateUI(statusMessage: updated.shortStatusBadge, isError: false, animated: false)
+        updateUI(statusMessage: updated.shortStatusBadge, isError: false, animated: true, autoDismissAfter: 2.0)
     }
 
     // MARK: - Record Button Gesture (Tap-to-Toggle + Press-and-Hold)
@@ -832,7 +838,12 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         let totalSec = Double(outcome.totalMs) / 1000.0
         let tokSuffix = outcome.usage.map { $0.totalTokens > 0 ? " · \($0.totalTokens) tok" : "" } ?? ""
         let actionVerb = wasEdit ? "已改写" : "已完成"
-        updateUI(statusMessage: String(format: "%@ · %.2fs%@", actionVerb, totalSec, tokSuffix), isError: false, animated: true)
+        updateUI(
+            statusMessage: String(format: "%@ · %.2fs%@", actionVerb, totalSec, tokSuffix),
+            isError: false,
+            animated: true,
+            autoDismissAfter: 2.8
+        )
     }
 
     private func finalizeLiveSession(_ live: any RealtimeTranscribeSessionProtocol, capturedPCM: Data) {
@@ -1026,9 +1037,9 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                         self.textDocumentProxy.deleteBackward()
                         self.lastUndoAction = nil
                         self.notificationHaptic.notificationOccurred(.success)
-                        self.updateUI(statusMessage: "已清除选中文本", isError: false, animated: true)
+                        self.updateUI(statusMessage: "已清除选中文本", isError: false, animated: true, autoDismissAfter: 2.4)
                     } else {
-                        self.updateUI(statusMessage: "未识别到有效文字", isError: false, animated: true)
+                        self.updateUI(statusMessage: "未识别到有效文字", isError: false, animated: true, autoDismissAfter: 2.2)
                     }
                 } else {
                     self.textDocumentProxy.insertText(finalText)
@@ -1037,7 +1048,12 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                     let waitSec = Double(totalMs) / 1000.0
                     let tokSuffix = totalUsage.map { $0.totalTokens > 0 ? " · \($0.totalTokens) tok" : "" } ?? ""
                     let verb = wasEdit ? "已改写" : "已完成"
-                    self.updateUI(statusMessage: String(format: "%@ · %.2fs%@", verb, waitSec, tokSuffix), isError: false, animated: true)
+                    self.updateUI(
+                        statusMessage: String(format: "%@ · %.2fs%@", verb, waitSec, tokSuffix),
+                        isError: false,
+                        animated: true,
+                        autoDismissAfter: 2.8
+                    )
                 }
 
                 let liveCost = ModelPricingEstimator.estimate(
@@ -1117,11 +1133,11 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                 textDocumentProxy.deleteBackward()
             }
             lastUndoAction = nil
-            updateUI(statusMessage: "已撤销", animated: false)
+            updateUI(statusMessage: "已撤销", animated: true, autoDismissAfter: 2.0)
         case .restoreCleared(let text):
             textDocumentProxy.insertText(text)
             lastUndoAction = nil
-            updateUI(statusMessage: "已恢复", animated: false)
+            updateUI(statusMessage: "已恢复", animated: true, autoDismissAfter: 2.0)
         }
     }
 
@@ -1289,7 +1305,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
 
         impactMedium.impactOccurred()
         lastUndoAction = .restoreCleared(text: fullCleared)
-        updateUI(statusMessage: "已清空 · 点撤销可恢复", isError: false, animated: true)
+        updateUI(statusMessage: "已清空 · 点撤销可恢复", isError: false, animated: true, autoDismissAfter: 3.4)
     }
 
     private func stopBackspaceTimers() {
@@ -1301,13 +1317,14 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         backspaceClearAllTimer = nil
     }
 
-    // MARK: - UI Construction (Restrained Gallery Space + Single-Horizon Ergonomic Bottom Dock)
+    // MARK: - UI Construction (Compact 134pt Dual-Row Voice Bar + In-Place Morphing Stage)
 
     private func configureUI() {
         view.backgroundColor = .clear
 
-        // Balanced 206pt profile: ~50pt lower than standard 256pt keyboards while preserving calm negative space
-        let heightConstraint = view.heightAnchor.constraint(equalToConstant: 206)
+        // Ultra-compact 134pt fixed profile: half the height of a standard QWERTY keyboard, zero wasted dead space,
+        // and fixed height avoids dynamic-resize glitches in picky host bottom comment sheets.
+        let heightConstraint = view.heightAnchor.constraint(equalToConstant: 134)
         heightConstraint.priority = .defaultHigh
         heightConstraint.isActive = true
 
@@ -1375,25 +1392,25 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         swipeDown.delegate = self
         view.addGestureRecognizer(swipeDown)
 
-        // 3. Whisper-quiet upper status caption (only visible when communicating status or pending retry)
-        topCaptionLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
+        // 3. In-place top-left status caption (replaces brand mark while communicating status, selection hint, or retry)
+        topCaptionLabel.font = .systemFont(ofSize: 13, weight: .medium)
         topCaptionLabel.textColor = mutedCaptionColor
-        topCaptionLabel.textAlignment = .center
+        topCaptionLabel.textAlignment = .left
         topCaptionLabel.numberOfLines = 1
         topCaptionLabel.lineBreakMode = .byTruncatingTail
         topCaptionLabel.isUserInteractionEnabled = true
         topCaptionLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(retryCaptionTapped)))
         topCaptionLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        // 4. Frosted Glass Live Preview Sheet (occupies the open upper stage while speaking — zero thumb occlusion)
+        // 4. Frosted Glass Live Preview Sheet (morphs in-place over the compact upper row while speaking)
         livePreviewCard.backgroundColor = frostedPreviewFill
-        livePreviewCard.layer.cornerRadius = 18
+        livePreviewCard.layer.cornerRadius = 16
         livePreviewCard.layer.cornerCurve = .continuous
         livePreviewCard.layer.borderWidth = 0.6
         livePreviewCard.layer.shadowColor = UIColor.black.cgColor
         livePreviewCard.layer.shadowOpacity = 0.05
-        livePreviewCard.layer.shadowRadius = 10
-        livePreviewCard.layer.shadowOffset = CGSize(width: 0, height: 3)
+        livePreviewCard.layer.shadowRadius = 8
+        livePreviewCard.layer.shadowOffset = CGSize(width: 0, height: 2)
         livePreviewCard.alpha = 0
         livePreviewCard.isUserInteractionEnabled = false
         livePreviewCard.translatesAutoresizingMaskIntoConstraints = false
@@ -1402,7 +1419,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         livePreviewDot.layer.cornerRadius = 3
         livePreviewDot.translatesAutoresizingMaskIntoConstraints = false
 
-        livePreviewLabel.font = .systemFont(ofSize: 14, weight: .regular)
+        livePreviewLabel.font = .systemFont(ofSize: 13.5, weight: .regular)
         livePreviewLabel.textColor = .label
         livePreviewLabel.numberOfLines = 2
         livePreviewLabel.lineBreakMode = .byTruncatingHead
@@ -1499,43 +1516,46 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         let pairSpacing: CGFloat = 8
         let heroGap: CGFloat = 12
 
+        let trailingToMode = topCaptionLabel.trailingAnchor.constraint(lessThanOrEqualTo: modePill.leadingAnchor, constant: -10)
+        let trailingToDismiss = topCaptionLabel.trailingAnchor.constraint(lessThanOrEqualTo: dismissButton.leadingAnchor, constant: -10)
+        captionTrailingToModePill = trailingToMode
+        captionTrailingToDismiss = trailingToDismiss
+        trailingToMode.isActive = true
+
         NSLayoutConstraint.activate([
-            // Top bar
-            brandStack.topAnchor.constraint(equalTo: guide.topAnchor, constant: 12),
+            // Upper-stage Frosted Live Preview Sheet (exact 48pt compact bar morphing over top row)
+            livePreviewCard.topAnchor.constraint(equalTo: guide.topAnchor, constant: 10),
+            livePreviewCard.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 15),
+            livePreviewCard.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -15),
+            livePreviewCard.heightAnchor.constraint(equalToConstant: 48),
+
+            // Top bar centered on the exact same horizontal axis as the live preview stage
+            brandStack.centerYAnchor.constraint(equalTo: livePreviewCard.centerYAnchor),
             brandStack.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 18),
 
-            dismissButton.centerYAnchor.constraint(equalTo: brandStack.centerYAnchor),
+            dismissButton.centerYAnchor.constraint(equalTo: livePreviewCard.centerYAnchor),
             dismissButton.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -15),
             dismissButton.widthAnchor.constraint(equalToConstant: 32),
             dismissButton.heightAnchor.constraint(equalToConstant: 32),
 
-            modePill.centerYAnchor.constraint(equalTo: brandStack.centerYAnchor),
+            modePill.centerYAnchor.constraint(equalTo: livePreviewCard.centerYAnchor),
             modePill.trailingAnchor.constraint(equalTo: dismissButton.leadingAnchor, constant: -7),
             modePill.heightAnchor.constraint(equalToConstant: 32),
 
-            // Calm middle breathing zone status caption
-            topCaptionLabel.centerYAnchor.constraint(equalTo: guide.topAnchor, constant: 86),
-            topCaptionLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
-            topCaptionLabel.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
+            // In-place top-left status caption aligned with the top bar
+            topCaptionLabel.centerYAnchor.constraint(equalTo: livePreviewCard.centerYAnchor),
+            topCaptionLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 18),
 
-            // Upper-stage Frosted Live Preview Sheet (sits cleanly above the bottom dock)
-            livePreviewCard.topAnchor.constraint(equalTo: guide.topAnchor, constant: 14),
-            livePreviewCard.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
-            livePreviewCard.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
-            livePreviewCard.heightAnchor.constraint(greaterThanOrEqualToConstant: 56),
-            livePreviewCard.bottomAnchor.constraint(lessThanOrEqualTo: recordButton.topAnchor, constant: -14),
-
-            livePreviewDot.leadingAnchor.constraint(equalTo: livePreviewCard.leadingAnchor, constant: 15),
+            livePreviewDot.leadingAnchor.constraint(equalTo: livePreviewCard.leadingAnchor, constant: 14),
             livePreviewDot.centerYAnchor.constraint(equalTo: livePreviewCard.centerYAnchor),
             livePreviewDot.widthAnchor.constraint(equalToConstant: 6),
             livePreviewDot.heightAnchor.constraint(equalToConstant: 6),
 
-            livePreviewLabel.leadingAnchor.constraint(equalTo: livePreviewDot.trailingAnchor, constant: 10),
-            livePreviewLabel.trailingAnchor.constraint(equalTo: liveTimerLabel.leadingAnchor, constant: -10),
-            livePreviewLabel.topAnchor.constraint(equalTo: livePreviewCard.topAnchor, constant: 12),
-            livePreviewLabel.bottomAnchor.constraint(equalTo: livePreviewCard.bottomAnchor, constant: -12),
+            livePreviewLabel.leadingAnchor.constraint(equalTo: livePreviewDot.trailingAnchor, constant: 9),
+            livePreviewLabel.trailingAnchor.constraint(equalTo: liveTimerLabel.leadingAnchor, constant: -9),
+            livePreviewLabel.centerYAnchor.constraint(equalTo: livePreviewCard.centerYAnchor),
 
-            liveTimerLabel.trailingAnchor.constraint(equalTo: livePreviewCard.trailingAnchor, constant: -15),
+            liveTimerLabel.trailingAnchor.constraint(equalTo: livePreviewCard.trailingAnchor, constant: -14),
             liveTimerLabel.centerYAnchor.constraint(equalTo: livePreviewCard.centerYAnchor),
 
             // Single-Horizon Symmetric Bottom Ergonomic Dock
@@ -1567,7 +1587,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             // Center Obsidian Voice Capsule spans the natural thumb comfort zone symmetrically between Left & Right pairs
             recordButton.leadingAnchor.constraint(equalTo: spaceOrRetryButton.trailingAnchor, constant: heroGap),
             recordButton.trailingAnchor.constraint(equalTo: backspaceButton.leadingAnchor, constant: -heroGap),
-            recordButton.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -14),
+            recordButton.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -10),
             recordButton.heightAnchor.constraint(equalToConstant: 54),
 
             haloRingView.centerXAnchor.constraint(equalTo: recordButton.centerXAnchor),
@@ -1676,9 +1696,9 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             let secs = max(1, Int(pendingMeta.audioSeconds.rounded()))
             updateUI(statusMessage: "↻ 上次 \(secs)s 录音已保留 · 点此重试", isError: true, animated: false)
         } else if currentSelectedText() != nil {
-            updateUI(statusMessage: "已选中文字 · 开口即改写", isError: false, animated: false)
+            updateUI(statusMessage: "已选中 · 开口改写", isError: false, animated: false)
         } else {
-            // Intentional restraint: keep the upper breathing stage quiet when ready and idle
+            // Quiet ready state: show iconic Voket brand mark on the left
             updateUI(statusMessage: "", isError: false, animated: false)
         }
     }
@@ -1701,15 +1721,43 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         }
     }
 
-    private func updateUI(statusMessage: String? = nil, isError: Bool = false, animated: Bool) {
+    private func updateUI(
+        statusMessage: String? = nil,
+        isError: Bool = false,
+        animated: Bool,
+        autoDismissAfter: TimeInterval? = nil
+    ) {
         if let statusMessage {
+            transientCaptionTimer?.invalidate()
+            transientCaptionTimer = nil
             topCaptionLabel.text = statusMessage
-            topCaptionLabel.textColor = isError ? .systemRed : mutedCaptionColor
+            isShowingErrorCaption = isError && !statusMessage.isEmpty
+            topCaptionLabel.textColor = isShowingErrorCaption ? .systemRed : mutedCaptionColor
+
+            if let delay = autoDismissAfter, !statusMessage.isEmpty, !isError {
+                transientCaptionTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self, self.state == .idle else { return }
+                        self.updateIdleHint()
+                    }
+                }
+            }
         }
 
         let isFocusedVoiceMode = (state == .startingMic || state == .recording || state == .processing)
+        if isFocusedVoiceMode {
+            transientCaptionTimer?.invalidate()
+            transientCaptionTimer = nil
+        }
         let isCapturingVoice = (state == .startingMic || state == .recording)
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
+        let hasCaption = (topCaptionLabel.text?.isEmpty == false)
+        let showErrorBanner = !isFocusedVoiceMode && isShowingErrorCaption && hasCaption
+
+        topCaptionLabel.isUserInteractionEnabled = !isFocusedVoiceMode && hasCaption
+        modePill.isUserInteractionEnabled = !isFocusedVoiceMode && !showErrorBanner
+        captionTrailingToModePill?.isActive = !showErrorBanner
+        captionTrailingToDismiss?.isActive = showErrorBanner
 
         let applyVisuals = {
             self.recordButton.backgroundColor = self.state == .loading ? UIColor.systemGray3 : self.primaryInkBackground
@@ -1724,10 +1772,11 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             }
 
             let chromeAlpha: CGFloat = isFocusedVoiceMode ? 0 : 1
-            self.brandStack.alpha = chromeAlpha
-            self.modePill.alpha = chromeAlpha
+            // In-place swap on the compact top row: status caption replaces brand mark cleanly without extra vertical height
+            self.brandStack.alpha = (isFocusedVoiceMode || hasCaption) ? 0 : 1
+            self.topCaptionLabel.alpha = (!isFocusedVoiceMode && hasCaption) ? 1 : 0
+            self.modePill.alpha = showErrorBanner ? 0 : chromeAlpha
             self.dismissButton.alpha = chromeAlpha
-            self.topCaptionLabel.alpha = isFocusedVoiceMode ? 0 : ((self.topCaptionLabel.text?.isEmpty == false) ? 1 : 0)
 
             // Upper stage smoothly reveals the frosted Live Preview Sheet in place (instant when Reduce Motion is on)
             self.livePreviewCard.alpha = isFocusedVoiceMode ? 1 : 0
