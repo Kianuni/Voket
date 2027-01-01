@@ -188,6 +188,10 @@ public enum WebAudioCapturePage {
           return workletLoaded;
         };
 
+        window.releaseIdleAudioEngine = () => {
+          resetSharedAudioContext();
+        };
+
         async function ensureWarmAudioContext(preferredRate = 0) {
           if (prewarmPromise) {
             try { await prewarmPromise; } catch (_) {}
@@ -250,10 +254,32 @@ public enum WebAudioCapturePage {
             stopping = true;
             clearTimeout(postRollTimer);
             clearInterval(watchdog);
-            if (workletNode) { workletNode.port.onmessage = null; workletNode.disconnect(); }
-            if (processor) { processor.onaudioprocess = null; processor.disconnect(); }
-            source?.disconnect();
-            stream?.getTracks().forEach(track => track.stop());
+            stopImmediateFn = () => {};
+            flushAndStopFn = () => { post({ type: 'flushed' }); };
+            if (audioSession) audioSession.onstatechange = null;
+            if (workletNode) {
+              workletNode._onFlushed = null;
+              workletNode.port.onmessage = null;
+              try { workletNode.port.close(); } catch (_) {}
+              workletNode.disconnect();
+              workletNode = null;
+            }
+            if (processor) {
+              processor.onaudioprocess = null;
+              processor.disconnect();
+              processor = null;
+            }
+            if (source) {
+              source.disconnect();
+              source = null;
+            }
+            if (stream) {
+              stream.getTracks().forEach(track => {
+                track.onended = null;
+                track.stop();
+              });
+              stream = null;
+            }
             if (dropContext) {
               resetSharedAudioContext();
             } else if (context && context.state === 'running') {

@@ -589,6 +589,12 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
             let fc = s.finishContinuation; s.finishContinuation = nil
             s.pcmStaging.removeAll(keepingCapacity: false)
             s.pendingFrames.removeAll(keepingCapacity: false)
+            s.indexedSentences.removeAll(keepingCapacity: false)
+            s.committedSentenceIDs.removeAll(keepingCapacity: false)
+            s.completedSegments.removeAll(keepingCapacity: false)
+            s.activeLiveSegment = ""
+            s.onDisplayTextChanged = nil
+            s.onError = nil
             return (t, r, sc, fc)
         }
         rTask?.cancel()

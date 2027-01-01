@@ -85,7 +85,7 @@ public final class KeyboardDictationCoordinator {
     // Standby pre-warmed WebSocket pool (0 ms handshake on tap, 75s idle auto-expiry)
     private var standbySession: (any RealtimeTranscribeSessionProtocol)?
     private var standbyFingerprint = ""
-    private var standbyExpiryTimer: Timer?
+    private var standbyExpiryTask: Task<Void, Never>?
     private let standbyMaxAgeSeconds: Double = 75.0
 
     public init(
@@ -101,6 +101,14 @@ public final class KeyboardDictationCoordinator {
         self.pipeline = pipeline
         self.activeSettings = configStore.loadSettings()
         self.realtimeSessionFactory = realtimeSessionFactory ?? Self.defaultRealtimeSessionFactory
+    }
+
+    deinit {
+        standbyExpiryTask?.cancel()
+        standbySession?.cancel()
+        processingTask?.cancel()
+        liveSession?.cancel()
+        inFlightSnapshotForCancelSave?.cleanup()
     }
 
     public static func defaultRealtimeSessionFactory(
@@ -204,16 +212,17 @@ public final class KeyboardDictationCoordinator {
         standbySession = warmed
         standbyFingerprint = fp
 
-        standbyExpiryTimer = Timer.scheduledTimer(withTimeInterval: standbyMaxAgeSeconds, repeats: false) { [weak self] _ in
-            Task { @MainActor in
-                self?.tearDownStandbySession()
-            }
+        let expirySeconds = standbyMaxAgeSeconds
+        standbyExpiryTask = Task<Void, Never> { [weak self] in
+            try? await Task.sleep(for: .seconds(expirySeconds))
+            guard !Task.isCancelled else { return }
+            self?.tearDownStandbySession()
         }
     }
 
     public func tearDownStandbySession() {
-        standbyExpiryTimer?.invalidate()
-        standbyExpiryTimer = nil
+        standbyExpiryTask?.cancel()
+        standbyExpiryTask = nil
         standbySession?.cancel()
         standbySession = nil
         standbyFingerprint = ""
@@ -591,8 +600,8 @@ public final class KeyboardDictationCoordinator {
            ) {
             standbySession = nil
             standbyFingerprint = ""
-            standbyExpiryTimer?.invalidate()
-            standbyExpiryTimer = nil
+            standbyExpiryTask?.cancel()
+            standbyExpiryTask = nil
             return warm
         }
         tearDownStandbySession()

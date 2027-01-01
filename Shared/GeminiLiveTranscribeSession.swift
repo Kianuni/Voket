@@ -443,6 +443,10 @@ public final class GeminiLiveTranscribeSession: RealtimeTranscribeSessionProtoco
             s.finishContinuation = nil
             s.pcmStaging.removeAll(keepingCapacity: false)
             s.pendingPayloads.removeAll(keepingCapacity: false)
+            s.finalizedText = ""
+            s.interimText = ""
+            s.onDisplayTextChanged = nil
+            s.onError = nil
             return (t, r, sc, fc)
         }
         rTask?.cancel()

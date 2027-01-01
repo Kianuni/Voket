@@ -1868,6 +1868,67 @@ final class VoketTests: XCTestCase {
         XCTAssertEqual(quietPostRoll, 0)
         XCTAssertEqual(speechPostRoll, 120)
     }
+
+    @MainActor
+    func testCoordinatorAndStreamingSessionsDeallocateWithoutRetainCycles() async throws {
+        let suiteName = "dev.voket.Voket.tests.dealloc.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let vaultDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dealloc-vault-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: vaultDir) }
+
+        let keychainService = "dev.voket.Voket.tests.keychain.dealloc.\(UUID().uuidString)"
+        let keychain = SharedKeychain(service: keychainService, accessGroup: nil)
+        defer { _ = keychain.delete(account: CloudProviderKind.dashscope.keychainAccount) }
+
+        let configStore = VoketConfigStore(defaults: defaults, keychain: keychain)
+        var settings = VoketSettings.defaultSettings()
+        settings.applyPreset(.dashscopeLiveStream)
+        configStore.saveSettings(settings)
+        configStore.setAPIKey("sk-dealloc-test", for: .dashscope, baseURL: settings.asrBaseURL)
+
+        let historyStore = DictationHistoryStore(defaults: defaults)
+        let failedVault = FailedDictationVault(directoryURL: vaultDir, maxAgeSeconds: 900)
+
+        weak var weakCoordinator: KeyboardDictationCoordinator?
+        weak var weakDashSession: DashScopeLiveTranscribeSession?
+        weak var weakGeminiSession: GeminiLiveTranscribeSession?
+
+        do {
+            let dash = DashScopeLiveTranscribeSession()
+            let gemini = GeminiLiveTranscribeSession()
+            weakDashSession = dash
+            weakGeminiSession = gemini
+
+            dash.onDisplayTextChanged = { _, _ in }
+            dash.onError = { _ in }
+            dash.handleIncomingData(Data(#"{"header":{"event":"result-generated"},"payload":{"output":{"sentence":{"sentence_id":1,"text":"测试","sentence_end":true}}}}"#.utf8))
+            dash.cancel()
+
+            gemini.onDisplayTextChanged = { _, _ in }
+            gemini.onError = { _ in }
+            gemini.handleIncomingData(Data(#"{"serverContent":{"finalInputTranscription":{"text":"test"}}}"#.utf8))
+            gemini.cancel()
+
+            let coord = KeyboardDictationCoordinator(
+                configStore: configStore,
+                historyStore: historyStore,
+                failedVault: failedVault,
+                realtimeSessionFactory: { _, _, _ in MockRealtimeSession() }
+            )
+            weakCoordinator = coord
+            _ = coord.markCaptureReady()
+            coord.prewarmStandbyIfAllowed(hasFullAccess: true, hasMicPermission: true)
+            coord.handleViewWillDisappear(isCapturing: false)
+        }
+
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertNil(weakDashSession, "DashScopeLiveTranscribeSession leaked after cancel()")
+        XCTAssertNil(weakGeminiSession, "GeminiLiveTranscribeSession leaked after cancel()")
+        XCTAssertNil(weakCoordinator, "KeyboardDictationCoordinator leaked after handleViewWillDisappear()")
+    }
 }
 
 private final class MockRealtimeSession: RealtimeTranscribeSessionProtocol, Sendable {

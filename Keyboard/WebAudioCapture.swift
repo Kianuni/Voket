@@ -1,16 +1,24 @@
+import OSLog
 import UIKit
 import WebKit
+
+private let captureLog = Logger(subsystem: "dev.voket.Voket.Keyboard", category: "capture")
 
 /// High-performance microphone audio capture inside an iOS keyboard extension.
 ///
 /// Upgraded from stephancill/ios-keyboard-dictation (MIT License):
-/// 1. Uses a real-time `AudioWorkletNode` (128-frame quantum = ~2.67 ms at 48 kHz) loaded via inline Blob URL
+/// 1. Process-wide singleton (`WebAudioCapture.shared`) reuses a single `WKWebView` + `WKWebsiteDataStore.nonPersistent()`
+///    across all `UIInputViewController` lifecycles in `VoketKeyboard.appex`, preventing multi-instance `WebContent`
+///    and WebKit IPC memory accumulation across app switches while giving 0 ms instant readiness on subsequent opens.
+/// 2. Uses a real-time `AudioWorkletNode` (128-frame quantum = ~2.67 ms at 48 kHz) loaded via inline Blob URL
 ///    with anti-aliased low-pass decimation to 16 kHz Int16 PCM and zero-copy `Transferable` ArrayBuffer IPC.
-/// 2. Disables VoIP DSP (`echoCancellation / noiseSuppression / autoGainControl: false`) so iOS CoreAudio uses
+/// 3. Disables VoIP DSP (`echoCancellation / noiseSuppression / autoGainControl: false`) so iOS CoreAudio uses
 ///    fast `RemoteIO` instead of heavy `VoiceProcessingIO`, pre-compiles `AudioWorklet` in suspended idle mode
 ///    (0 mic activation), and uses RMS-adaptive post-roll (0 ms in silence, 120 ms mid-speech).
 @MainActor
 final class WebAudioCapture: NSObject {
+    static let shared = WebAudioCapture()
+
     enum EndReason: Equatable {
         case stoppedByUser
         case interrupted(String)
@@ -26,6 +34,9 @@ final class WebAudioCapture: NSObject {
 
     private(set) var isReady = false
     private(set) var isCapturing = false
+    private(set) var activeOwnerID: UUID?
+    private(set) var webViewCreationCount = 0
+
     private var isStopping = false
     private var webView: WKWebView?
     private weak var hostView: UIView?
@@ -37,6 +48,7 @@ final class WebAudioCapture: NSObject {
     }
 
     private func makeWebView() -> WKWebView {
+        webViewCreationCount += 1
         let configuration = WKWebViewConfiguration()
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
@@ -51,14 +63,33 @@ final class WebAudioCapture: NSObject {
         view.scrollView.isScrollEnabled = false
         view.isUserInteractionEnabled = false
         view.accessibilityElementsHidden = true
+        captureLog.info("created singleton WKWebView #\(self.webViewCreationCount, privacy: .public)")
         return view
     }
 
-    /// The web view must remain attached in the keyboard's view hierarchy for WebKit audio capture.
-    func attach(to view: UIView) {
+    /// Claims ownership for the currently visible `VoketKeyboardViewController` and re-parents the single `WKWebView`.
+    func attach(
+        to view: UIView,
+        ownerID: UUID,
+        onReady: @escaping () -> Void,
+        onStarted: @escaping () -> Void,
+        onAudio: @escaping (Data, Float) -> Void,
+        onEnded: @escaping (EndReason) -> Void
+    ) {
+        if let previousOwner = activeOwnerID, previousOwner != ownerID, isCapturing {
+            // Safely stop any dangling capture from an evicted controller before transferring ownership
+            stop(immediate: true, ownerID: previousOwner)
+        }
+        activeOwnerID = ownerID
+        self.onReady = onReady
+        self.onStarted = onStarted
+        self.onAudio = onAudio
+        self.onEnded = onEnded
         hostView = view
+
         if let existing = webView {
-            if existing.superview == nil {
+            if existing.superview !== view {
+                existing.removeFromSuperview()
                 view.addSubview(existing)
                 view.sendSubviewToBack(existing)
             }
@@ -75,9 +106,27 @@ final class WebAudioCapture: NSObject {
         )
     }
 
+    /// Detaches callbacks and removes the singleton `WKWebView` from the disappearing controller's view
+    /// so evicted `UIInputViewController` instances can deallocate immediately while keeping the warm engine reusable.
+    func releaseOwnership(ownerID: UUID) {
+        guard activeOwnerID == ownerID else { return }
+        if isCapturing {
+            stop(immediate: true, ownerID: ownerID)
+        }
+        onReady = nil
+        onStarted = nil
+        onAudio = nil
+        onEnded = nil
+        activeOwnerID = nil
+        if let existing = webView, existing.superview === hostView {
+            existing.removeFromSuperview()
+        }
+        hostView = nil
+    }
+
     /// Pre-compiles the `AudioWorklet` processor inside a suspended `AudioContext` (never calls `getUserMedia`).
-    func prewarmEngine() {
-        guard isReady, !isCapturing, !isStopping, let webView else { return }
+    func prewarmEngine(ownerID: UUID) {
+        guard activeOwnerID == ownerID, isReady, !isCapturing, !isStopping, let webView else { return }
         webView.evaluateJavaScript("window.prewarmAudioEngine && window.prewarmAudioEngine(); 0", completionHandler: nil)
     }
 
@@ -89,14 +138,15 @@ final class WebAudioCapture: NSObject {
         stopFallbackTimer?.invalidate()
         stopFallbackTimer = nil
         isReady = false
+        existing.evaluateJavaScript("window.releaseIdleAudioEngine && window.releaseIdleAudioEngine(); 0", completionHandler: nil)
         existing.stopLoading()
         existing.configuration.userContentController.removeScriptMessageHandler(forName: "capture")
         existing.removeFromSuperview()
         webView = nil
     }
 
-    func start() {
-        guard isReady, !isCapturing, let webView else { return }
+    func start(ownerID: UUID) {
+        guard activeOwnerID == ownerID, isReady, !isCapturing, let webView else { return }
         isCapturing = true
         isStopping = false
         stopFallbackTimer?.invalidate()
@@ -117,8 +167,8 @@ final class WebAudioCapture: NSObject {
     }
 
     /// Uses RMS-adaptive post-roll (0 ms when already quiet, 120 ms mid-speech) then drains remaining AudioWorklet frames.
-    func stop(immediate: Bool = false) {
-        guard isCapturing else { return }
+    func stop(immediate: Bool = false, ownerID: UUID) {
+        guard activeOwnerID == ownerID, isCapturing else { return }
         if immediate {
             webView?.evaluateJavaScript("stopCaptureImmediate(); 0")
             finish(reason: .stoppedByUser)
@@ -136,13 +186,21 @@ final class WebAudioCapture: NSObject {
     }
 
     func tearDown() {
-        stop(immediate: true)
+        if let owner = activeOwnerID {
+            stop(immediate: true, ownerID: owner)
+        }
         heartbeat?.invalidate()
         heartbeat = nil
         stopFallbackTimer?.invalidate()
         stopFallbackTimer = nil
         isReady = false
+        onReady = nil
+        onStarted = nil
+        onAudio = nil
+        onEnded = nil
+        activeOwnerID = nil
         if let existing = webView {
+            existing.evaluateJavaScript("window.releaseIdleAudioEngine && window.releaseIdleAudioEngine(); 0", completionHandler: nil)
             existing.stopLoading()
             existing.configuration.userContentController.removeScriptMessageHandler(forName: "capture")
             existing.removeFromSuperview()
@@ -202,6 +260,7 @@ extension WebAudioCapture: WKUIDelegate, WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === self.webView else { return }
         isReady = false
         finish(reason: .interrupted("web-process-terminated"))
         webView.loadHTMLString(

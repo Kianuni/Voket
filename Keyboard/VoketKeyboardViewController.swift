@@ -3,7 +3,8 @@ import UIKit
 
 @objc(VoketKeyboardViewController)
 final class VoketKeyboardViewController: UIInputViewController, UIGestureRecognizerDelegate {
-    let capture = WebAudioCapture()
+    let capture = WebAudioCapture.shared
+    let captureOwnerID = UUID()
     let coordinator = KeyboardDictationCoordinator()
 
     // Tap-to-toggle + press-and-hold + three-way drag tracking (managed in +Gestures.swift)
@@ -92,14 +93,13 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             self.refreshLayerBorders()
         }
         wireCoordinatorCallbacks()
-        wireCaptureCallbacks()
-        capture.attach(to: view)
+        attachSharedCapture()
         updateUI(statusMessage: nil, animated: false)
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        capture.attach(to: view)
+        attachSharedCapture()
         let settings = coordinator.reloadActiveSettings()
         modePill.setSelectedMode(settings.pipelineMode, animated: false)
         refreshDynamicReturnKey()
@@ -130,11 +130,9 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         stopRecordingDotPulse()
         resetHeroDragState()
         applyHoldUndoActiveStyle(active: false)
-        let wasCapturing = capture.isCapturing
+        let wasCapturing = (capture.activeOwnerID == captureOwnerID) && capture.isCapturing
         coordinator.handleViewWillDisappear(isCapturing: wasCapturing)
-        if wasCapturing {
-            capture.stop(immediate: true)
-        }
+        capture.releaseOwnership(ownerID: captureOwnerID)
     }
 
     override func didReceiveMemoryWarning() {
@@ -159,9 +157,10 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
     }
 
     private func prewarmStandby() {
+        guard view.window != nil, capture.activeOwnerID == captureOwnerID else { return }
         let micGranted = AVAudioApplication.shared.recordPermission == .granted
         if hasFullAccess && micGranted {
-            capture.prewarmEngine()
+            capture.prewarmEngine(ownerID: captureOwnerID)
         }
         coordinator.prewarmStandbyIfAllowed(
             hasFullAccess: hasFullAccess,
@@ -238,7 +237,8 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         }
 
         coordinator.onRequestStopCapture = { [weak self] immediate in
-            self?.capture.stop(immediate: immediate)
+            guard let self else { return }
+            self.capture.stop(immediate: immediate, ownerID: self.captureOwnerID)
         }
 
         coordinator.onCompletion = { [weak self] effect in
@@ -299,46 +299,51 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         }
     }
 
-    private func wireCaptureCallbacks() {
-        capture.onReady = { [weak self] in
-            guard let self else { return }
-            let wasLoading = (self.coordinator.phase == .loading)
-            let shouldAutoStart = self.coordinator.markCaptureReady()
-            if wasLoading {
-                self.updateUI(animated: false)
-                self.updateIdleHint()
+    private func attachSharedCapture() {
+        capture.attach(
+            to: view,
+            ownerID: captureOwnerID,
+            onReady: { [weak self] in
+                guard let self else { return }
+                let wasLoading = (self.coordinator.phase == .loading)
+                let shouldAutoStart = self.coordinator.markCaptureReady()
+                if wasLoading {
+                    self.updateUI(animated: false)
+                    self.updateIdleHint()
+                }
+                if shouldAutoStart {
+                    self.beginRecording(trailingReplaceTarget: nil)
+                } else if self.view.window != nil && self.hasFullAccess && AVAudioApplication.shared.recordPermission == .granted {
+                    self.capture.prewarmEngine(ownerID: self.captureOwnerID)
+                }
+            },
+            onStarted: { [weak self] in
+                self?.coordinator.noteCaptureStarted()
+            },
+            onAudio: { [weak self] chunk, rms in
+                self?.coordinator.appendCapturedAudio(chunk, rms: rms)
+            },
+            onEnded: { [weak self] reason in
+                guard let self else { return }
+                self.insideWaveformView.reset()
+                self.haloRingView.transform = .identity
+                let mapped: CaptureEndKind
+                switch reason {
+                case .stoppedByUser:
+                    // Fire stop haptic strictly after mic capture + post-roll finishes so the tap motor is never recorded
+                    self.impactLight.impactOccurred()
+                    mapped = .stoppedByUser
+                case .interrupted(let detail):
+                    mapped = .interrupted(detail)
+                case .failed(let detail):
+                    mapped = .failed(detail)
+                }
+                self.coordinator.handleCaptureEnded(mapped)
             }
-            if shouldAutoStart {
-                self.beginRecording(trailingReplaceTarget: nil)
-            } else if self.hasFullAccess && AVAudioApplication.shared.recordPermission == .granted {
-                self.capture.prewarmEngine()
-            }
-        }
-
-        capture.onStarted = { [weak self] in
-            self?.coordinator.noteCaptureStarted()
-        }
-
-        capture.onAudio = { [weak self] chunk, rms in
-            self?.coordinator.appendCapturedAudio(chunk, rms: rms)
-        }
-
-        capture.onEnded = { [weak self] reason in
-            guard let self else { return }
-            self.insideWaveformView.reset()
-            self.haloRingView.transform = .identity
-            let mapped: CaptureEndKind
-            switch reason {
-            case .stoppedByUser:
-                // Fire stop haptic strictly after mic capture + post-roll finishes so the tap motor is never recorded
-                self.impactLight.impactOccurred()
-                mapped = .stoppedByUser
-            case .interrupted(let detail):
-                mapped = .interrupted(detail)
-            case .failed(let detail):
-                mapped = .failed(detail)
-            }
-            self.coordinator.handleCaptureEnded(mapped)
+        )
+        // Instant 0 ms ready when reusing the already-warm singleton WKWebView across keyboard opens
+        if capture.isReady {
+            _ = coordinator.markCaptureReady()
         }
     }
 
@@ -392,7 +397,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         }
 
         guard capture.isReady else {
-            capture.attach(to: view)
+            attachSharedCapture()
             coordinator.pendingAutoStartAfterCaptureReady = true
             updateUI(statusMessage: "语音模块唤醒中…", animated: false)
             return
@@ -408,7 +413,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                 trailingReplaceTarget: trailingReplaceTarget
             )
             // Kick off JS RemoteIO mic start immediately before triggering haptic IPC
-            capture.start()
+            capture.start(ownerID: captureOwnerID)
             impactLight.impactOccurred()
         } catch {
             notificationHaptic.notificationOccurred(.error)
@@ -418,7 +423,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
 
     func finishRecordingAndSubmit() {
         coordinator.noteStopInitiated()
-        capture.stop(immediate: false)
+        capture.stop(immediate: false, ownerID: captureOwnerID)
     }
 
     // MARK: - Bottom Dock Actions
