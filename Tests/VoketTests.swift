@@ -124,7 +124,7 @@ final class VoketTests: XCTestCase {
         var sf = VoketSettings.defaultSettings()
         sf.applyPreset(.siliconFlowSenseVoice)
         XCTAssertEqual(sf.asrModel, "FunAudioLLM/SenseVoiceSmall")
-        XCTAssertEqual(sf.asrShortVendorName, "硅基流动")
+        XCTAssertEqual(sf.asrShortVendorName, VoketL10n.tr("provider.short.siliconflow"))
 
         var dsLive = VoketSettings.defaultSettings()
         dsLive.applyPreset(.dashscopeLiveStream)
@@ -1292,7 +1292,8 @@ final class VoketTests: XCTestCase {
         let effect3 = await nextCompletion()
         if case .statusNotice(let msg, let isErr, _) = effect3 {
             XCTAssertTrue(isErr)
-            XCTAssertTrue(msg.contains("已保留"))
+            XCTAssertTrue(msg.contains("↻"))
+            XCTAssertTrue(msg.contains("1s"))
         } else {
             XCTFail("Expected stashed retry notice, got \(effect3)")
         }
@@ -1450,7 +1451,7 @@ final class VoketTests: XCTestCase {
                 autoSubmitted: false,
                 includeHoldUndoOnboardingHint: true
             ),
-            "0.20s · 长按撤销可改写"
+            VoketL10n.tr("keyboard.complete.hold_undo_hint", "0.20s")
         )
         XCTAssertEqual(
             DictationStatusFormatter.completionMessage(
@@ -1461,7 +1462,7 @@ final class VoketTests: XCTestCase {
                 autoSubmitted: true,
                 includeHoldUndoOnboardingHint: false
             ),
-            "已提交 · 0.19s"
+            VoketL10n.tr("keyboard.complete.submitted", "0.19s", "")
         )
         var dashSettings = VoketSettings.defaultSettings()
         dashSettings.applyPreset(.dashscopeLiveStream)
@@ -1612,7 +1613,8 @@ final class VoketTests: XCTestCase {
         XCTAssertEqual(inserted1, "明天下午两点见。")
         XCTAssertFalse(autoSubmit1)
         // First completion shows progressive Hold-Undo onboarding hint (max 2 times)
-        XCTAssertTrue(status1.contains("长按撤销可改写"))
+        let expectedHintSuffix = VoketL10n.tr("keyboard.complete.hold_undo_hint", "")
+        XCTAssertTrue(status1.hasSuffix(expectedHintSuffix))
         XCTAssertTrue(configStore.consumeHoldUndoHintIfEligible())
         XCTAssertFalse(configStore.consumeHoldUndoHintIfEligible())
         mockContextBefore += inserted1
@@ -1928,6 +1930,91 @@ final class VoketTests: XCTestCase {
         XCTAssertNil(weakDashSession, "DashScopeLiveTranscribeSession leaked after cancel()")
         XCTAssertNil(weakGeminiSession, "GeminiLiveTranscribeSession leaked after cancel()")
         XCTAssertNil(weakCoordinator, "KeyboardDictationCoordinator leaked after handleViewWillDisappear()")
+    }
+
+    func testMemoryWatchdogAndRecordingDurationWarningPolicies() {
+        XCTAssertEqual(MemoryWatchdogPolicy.idleReleaseThresholdMB, 28.0)
+        XCTAssertFalse(MemoryWatchdogPolicy.shouldReleaseIdleEngine(footprintMB: nil, isCapturing: false, phase: .idle))
+        XCTAssertFalse(MemoryWatchdogPolicy.shouldReleaseIdleEngine(footprintMB: 27.9, isCapturing: false, phase: .idle))
+        XCTAssertTrue(MemoryWatchdogPolicy.shouldReleaseIdleEngine(footprintMB: 28.0, isCapturing: false, phase: .idle))
+        XCTAssertTrue(MemoryWatchdogPolicy.shouldReleaseIdleEngine(footprintMB: 34.5, isCapturing: false, phase: .loading))
+        // Never tear down WebView while actively capturing or finalizing an in-flight request
+        XCTAssertFalse(MemoryWatchdogPolicy.shouldReleaseIdleEngine(footprintMB: 35.0, isCapturing: true, phase: .idle))
+        XCTAssertFalse(MemoryWatchdogPolicy.shouldReleaseIdleEngine(footprintMB: 35.0, isCapturing: false, phase: .recording))
+        XCTAssertFalse(MemoryWatchdogPolicy.shouldReleaseIdleEngine(footprintMB: 35.0, isCapturing: false, phase: .startingMic))
+        XCTAssertFalse(MemoryWatchdogPolicy.shouldReleaseIdleEngine(footprintMB: 35.0, isCapturing: false, phase: .processing))
+
+        XCTAssertEqual(RecordingDurationWarningPolicy.warningThresholdSeconds, 90.0)
+        XCTAssertFalse(RecordingDurationWarningPolicy.isApproachingLimit(seconds: 0))
+        XCTAssertFalse(RecordingDurationWarningPolicy.isApproachingLimit(seconds: 89.9))
+        XCTAssertTrue(RecordingDurationWarningPolicy.isApproachingLimit(seconds: 90.0))
+        XCTAssertTrue(RecordingDurationWarningPolicy.isApproachingLimit(seconds: 118.5))
+    }
+
+    func testLocalizationTablesParityFormatSpecifiersAndIntegrity() throws {
+        let enBundle = try XCTUnwrap(VoketL10n.bundle(forLanguageCode: "en"), "Missing en.lproj in bundle")
+        let zhBundle = try XCTUnwrap(VoketL10n.bundle(forLanguageCode: "zh-Hans"), "Missing zh-Hans.lproj in bundle")
+
+        let enURL = try XCTUnwrap(enBundle.url(forResource: "Localizable", withExtension: "strings"))
+        let zhURL = try XCTUnwrap(zhBundle.url(forResource: "Localizable", withExtension: "strings"))
+
+        let enDict = try XCTUnwrap(NSDictionary(contentsOf: enURL) as? [String: String])
+        let zhDict = try XCTUnwrap(NSDictionary(contentsOf: zhURL) as? [String: String])
+
+        XCTAssertGreaterThan(enDict.count, 100)
+        XCTAssertEqual(Set(enDict.keys), Set(zhDict.keys), "en and zh-Hans Localizable.strings keys must match 1:1")
+
+        let specifierRegex = try NSRegularExpression(pattern: "%(?:[0-9]+\\$)?(?:[0-9]*\\.[0-9]+)?[@df]")
+        func extractSpecifiers(_ text: String) -> [String] {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            return specifierRegex.matches(in: text, range: range).compactMap { match in
+                Range(match.range, in: text).map { String(text[$0]) }
+            }
+        }
+
+        for key in enDict.keys.sorted() {
+            let enVal = try XCTUnwrap(enDict[key])
+            let zhVal = try XCTUnwrap(zhDict[key])
+            XCTAssertFalse(enVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Empty en value for \(key)")
+            XCTAssertFalse(zhVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Empty zh-Hans value for \(key)")
+            XCTAssertEqual(
+                extractSpecifiers(enVal),
+                extractSpecifiers(zhVal),
+                "Format specifiers mismatch for key \(key): en='\(enVal)' vs zh='\(zhVal)'"
+            )
+            XCTAssertFalse(enVal.contains("—") || enVal.contains("–"), "Avoid dashes in en copy for \(key)")
+            XCTAssertFalse(zhVal.contains("—") || zhVal.contains("–"), "Avoid dashes in zh-Hans copy for \(key)")
+            let hasCJK = enVal.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+            XCTAssertFalse(hasCJK, "Unexpected CJK character in en translation for \(key): \(enVal)")
+        }
+
+        // Spot check both languages resolve properly through VoketL10n
+        XCTAssertEqual(VoketL10n.tr("app.status.ready", languageCode: "en"), "Ready")
+        XCTAssertEqual(VoketL10n.tr("app.status.ready", languageCode: "zh-Hans"), "已就绪")
+        XCTAssertEqual(VoketL10n.tr("mode.short.twostage", languageCode: "en"), "2-Step")
+        XCTAssertEqual(VoketL10n.tr("mode.short.twostage", languageCode: "zh-Hans"), "两段")
+
+        // Verify legacy pricing estimator also recognizes localized English provider summaries
+        let enBailianEntry = DictationHistoryEntry(
+            providerSummary: "Bailian Live Stream",
+            audioSeconds: 10.0,
+            asrMs: 180,
+            cleanupMs: 0,
+            totalMs: 180,
+            rawTranscript: "hello world",
+            finalText: "hello world"
+        )
+        XCTAssertGreaterThan(ModelPricingEstimator.estimateForLegacyEntry(enBailianEntry).cny, 0.002)
+        let enSiliconFlowEntry = DictationHistoryEntry(
+            providerSummary: "SiliconFlow · FunAudioLLM/SenseVoiceSmall",
+            audioSeconds: 5.0,
+            asrMs: 120,
+            cleanupMs: 0,
+            totalMs: 120,
+            rawTranscript: "test",
+            finalText: "test"
+        )
+        XCTAssertEqual(ModelPricingEstimator.estimateForLegacyEntry(enSiliconFlowEntry), .zero)
     }
 }
 

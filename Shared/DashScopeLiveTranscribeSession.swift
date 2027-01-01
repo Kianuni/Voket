@@ -282,7 +282,7 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
 
         let timeoutTask = Task {
             try? await Task.sleep(for: .seconds(timeoutSeconds))
-            live.resolveSetup(with: CloudDictationError.networkFailure("百炼实时流式握手超时"))
+            live.resolveSetup(with: CloudDictationError.networkFailure(VoketL10n.tr("connectivity.dashscope_ws_timeout")))
         }
 
         do {
@@ -307,7 +307,7 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
             }
             timeoutTask.cancel()
             live.close()
-            return "百炼实时流式连接正常 (\(effectiveModel))"
+            return VoketL10n.tr("connectivity.dashscope_ws_ok", effectiveModel)
         } catch {
             timeoutTask.cancel()
             live.close()
@@ -474,7 +474,7 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
 
             case "task-failed":
                 let code = (header["error_code"] as? String) ?? ""
-                let msg = (header["error_message"] as? String) ?? "百炼流式任务失败"
+                let msg = (header["error_message"] as? String) ?? VoketL10n.tr("error.dashscope_task_failed")
                 let detail = code.isEmpty ? msg : "[\(code)] \(msg)"
                 handleTransportFailure(CloudDictationError.httpError(statusCode: 400, message: detail))
 
@@ -536,7 +536,7 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
             resolveFinish(with: nil)
 
         case "conversation.item.input_audio_transcription.failed", "error":
-            let msg = ((json["error"] as? [String: Any])?["message"] as? String) ?? "百炼流式识别错误"
+            let msg = ((json["error"] as? [String: Any])?["message"] as? String) ?? VoketL10n.tr("error.dashscope_stream_error")
             handleTransportFailure(CloudDictationError.httpError(statusCode: 400, message: msg))
 
         default:

@@ -466,16 +466,16 @@ extension VoketKeyboardViewController {
         guard coordinator.phase == .idle else { return }
         let settings = coordinator.activeSettings
         if !hasFullAccess {
-            updateUI(statusMessage: "请在系统设置中开启「允许完全访问」", isError: true, animated: false)
+            updateUI(statusMessage: VoketL10n.tr("keyboard.error.full_access"), isError: true, animated: false)
         } else if AVAudioApplication.shared.recordPermission != .granted {
-            updateUI(statusMessage: "请先打开 Voket 授予麦克风权限", isError: true, animated: false)
+            updateUI(statusMessage: VoketL10n.tr("keyboard.error.mic_permission"), isError: true, animated: false)
         } else if coordinator.configStore.resolvedAPIKeys(for: settings).asrKey.isEmpty {
-            updateUI(statusMessage: "请先在 Voket 填写 \(settings.asrShortVendorName) API Key", isError: true, animated: false)
+            updateUI(statusMessage: VoketL10n.tr("keyboard.error.missing_key", settings.asrShortVendorName), isError: true, animated: false)
         } else if let pendingMeta = coordinator.failedVault.peekValidMeta() {
             let secs = max(1, Int(pendingMeta.audioSeconds.rounded()))
-            updateUI(statusMessage: "↻ 上次 \(secs)s 录音已保留 · 点此重试", isError: true, animated: false)
+            updateUI(statusMessage: VoketL10n.tr("keyboard.status.retry_saved", secs), isError: true, animated: false)
         } else if currentSelectedText() != nil {
-            updateUI(statusMessage: "已选中 · 开口改写", isError: false, animated: false)
+            updateUI(statusMessage: VoketL10n.tr("keyboard.status.selected_to_edit"), isError: false, animated: false)
         } else {
             updateUI(statusMessage: "", isError: false, animated: false)
         }
@@ -484,6 +484,9 @@ extension VoketKeyboardViewController {
     func updateRecordingStage(seconds: Double) {
         let total = max(0, Int(seconds.rounded(.down)))
         liveTimerLabel.text = String(format: "%02d:%02d", total / 60, total % 60)
+        liveTimerLabel.textColor = RecordingDurationWarningPolicy.isApproachingLimit(seconds: seconds)
+            ? .systemOrange
+            : mutedCaptionColor
     }
 
     func updateHaloScale(rms: Float) {

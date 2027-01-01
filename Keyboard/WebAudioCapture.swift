@@ -143,6 +143,7 @@ final class WebAudioCapture: NSObject {
         existing.configuration.userContentController.removeScriptMessageHandler(forName: "capture")
         existing.removeFromSuperview()
         webView = nil
+        captureLog.info("released idle WKWebView for memory watchdog/warning")
     }
 
     func start(ownerID: UUID) {
@@ -160,7 +161,7 @@ final class WebAudioCapture: NSObject {
         webView.evaluateJavaScript("startCapture(); 0") { [weak self] _, error in
             if let error {
                 Task { @MainActor in
-                    self?.finish(reason: .failed("启动录音失败：\(error.localizedDescription)"))
+                    self?.finish(reason: .failed(VoketL10n.tr("capture.error.start_failed", error.localizedDescription)))
                 }
             }
         }

@@ -10,19 +10,19 @@ public enum VendorTab: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .gemini: "Google Gemini"
-        case .dashscope: "阿里云百炼"
-        case .siliconFlow: "硅基流动"
-        case .otherCompatible: "Groq / 更多"
+        case .gemini: VoketL10n.tr("vendor.tab.gemini")
+        case .dashscope: VoketL10n.tr("vendor.tab.dashscope")
+        case .siliconFlow: VoketL10n.tr("vendor.tab.siliconflow")
+        case .otherCompatible: VoketL10n.tr("vendor.tab.other")
         }
     }
 
     public var badge: String {
         switch self {
-        case .gemini: "流式 SMART"
-        case .dashscope: "国内直连流式"
-        case .siliconFlow: "国内开源极速"
-        case .otherCompatible: "Whisper · Voxtral"
+        case .gemini: VoketL10n.tr("vendor.badge.gemini")
+        case .dashscope: VoketL10n.tr("vendor.badge.dashscope")
+        case .siliconFlow: VoketL10n.tr("vendor.badge.siliconflow")
+        case .otherCompatible: VoketL10n.tr("vendor.badge.other")
         }
     }
 }
@@ -40,7 +40,7 @@ public enum CompatibleHostPreset: String, CaseIterable, Identifiable, Sendable {
         case .groq: "Groq"
         case .mistral: "Mistral Voxtral"
         case .openAI: "OpenAI"
-        case .custom: "自定义地址"
+        case .custom: VoketL10n.tr("host.custom")
         }
     }
 }
@@ -68,10 +68,10 @@ public enum ProviderCatalog {
 
     public static func keyPlaceholder(for tab: VendorTab) -> String {
         switch tab {
-        case .gemini: "粘贴 AIza... 密钥"
-        case .dashscope: "粘贴百炼 sk-... 密钥"
-        case .siliconFlow: "粘贴硅基流动 sk-... 密钥"
-        case .otherCompatible: "粘贴对应平台 API Key"
+        case .gemini: VoketL10n.tr("placeholder.key.gemini")
+        case .dashscope: VoketL10n.tr("placeholder.key.dashscope")
+        case .siliconFlow: VoketL10n.tr("placeholder.key.siliconflow")
+        case .otherCompatible: VoketL10n.tr("placeholder.key.other")
         }
     }
 
@@ -106,9 +106,9 @@ public enum ProviderCatalog {
 
     public static func modeLatencyHint(for mode: PipelineMode) -> String {
         switch mode {
-        case .realtimeStreaming: "边说边算 · 松手秒出"
-        case .twoStage: "转写 + 大模型强改口"
-        case .directMultimodal: "音频单次直传成稿"
+        case .realtimeStreaming: VoketL10n.tr("mode.hint.realtime")
+        case .twoStage: VoketL10n.tr("mode.hint.twostage")
+        case .directMultimodal: VoketL10n.tr("mode.hint.direct")
         }
     }
 

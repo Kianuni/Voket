@@ -75,7 +75,11 @@ struct SettingsView: View {
                 Circle()
                     .fill(vm.isReadyToDictate ? Color.green : Color.orange)
                     .frame(width: 7, height: 7)
-                Text(vm.isReadyToDictate ? "已就绪" : (vm.micPermission != .granted ? "待授权" : "待填 Key"))
+                Text(
+                    vm.isReadyToDictate
+                        ? VoketL10n.tr("app.status.ready")
+                        : (vm.micPermission != .granted ? VoketL10n.tr("app.status.mic_needed") : VoketL10n.tr("app.status.key_needed"))
+                )
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
             }
@@ -96,16 +100,16 @@ struct SettingsView: View {
                 .frame(width: 34)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("需要麦克风权限")
+                Text(VoketL10n.tr("app.permission.title"))
                     .font(.subheadline.weight(.semibold))
-                Text("授权后键盘才能在宿主应用内直接免跳转收音")
+                Text(VoketL10n.tr("app.permission.subtitle"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             Spacer()
 
-            Button("立即授权") {
+            Button(VoketL10n.tr("app.permission.allow")) {
                 vm.requestMicPermission()
             }
             .font(.caption.weight(.semibold))
@@ -125,13 +129,13 @@ struct SettingsView: View {
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("1. 选择服务商与密钥")
+                Text(VoketL10n.tr("app.section.provider"))
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 if let portalURL = self.vm.keyPortalURL(for: currentTab) {
                     Link(destination: portalURL) {
                         HStack(spacing: 3) {
-                            Text("获取 \(self.vm.settings.asrShortVendorName) Key")
+                            Text(VoketL10n.tr("app.link.get_key", self.vm.settings.asrShortVendorName))
                             Image(systemName: "arrow.up.right")
                         }
                         .font(.caption.weight(.medium))
@@ -234,12 +238,12 @@ struct SettingsView: View {
     private var dashscopeRegionBar: some View {
         let isIntl = vm.settings.asrBaseURL.lowercased().contains("dashscope-intl")
         return HStack(spacing: 8) {
-            Text("接入地域")
+            Text(VoketL10n.tr("app.dashscope.region"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer()
-            ForEach([("国内北京 (推荐)", "https://dashscope.aliyuncs.com", !isIntl),
-                     ("国际新加坡", "https://dashscope-intl.aliyuncs.com", isIntl)], id: \.0) { label, url, active in
+            ForEach([(VoketL10n.tr("app.dashscope.beijing"), "https://dashscope.aliyuncs.com", !isIntl),
+                     (VoketL10n.tr("app.dashscope.singapore"), "https://dashscope-intl.aliyuncs.com", isIntl)], id: \.1) { label, url, active in
                 Button {
                     vm.selectDashScopeBaseURL(url)
                 } label: {
@@ -262,7 +266,7 @@ struct SettingsView: View {
                     Image(systemName: "key.fill")
                         .font(.caption)
                         .foregroundStyle(.green)
-                    Text("\(self.vm.settings.asrShortVendorName) Key")
+                    Text(VoketL10n.tr("app.key.label", self.vm.settings.asrShortVendorName))
                         .font(.caption.weight(.semibold))
                     Text(self.vm.maskedKeyPreview(self.vm.asrAPIKey))
                         .font(.system(.caption, design: .monospaced))
@@ -271,7 +275,7 @@ struct SettingsView: View {
 
                     Spacer(minLength: 4)
 
-                    Button("换 Key") {
+                    Button(VoketL10n.tr("app.key.change")) {
                         withAnimation(.snappy(duration: 0.2)) {
                             self.vm.isEditingAPIKey = true
                         }
@@ -287,12 +291,12 @@ struct SettingsView: View {
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Label("填写 \(self.vm.settings.asrShortVendorName) API Key", systemImage: "key.fill")
+                        Label(VoketL10n.tr("app.key.enter_title", self.vm.settings.asrShortVendorName), systemImage: "key.fill")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(self.vm.hasAPIKey ? Color.primary : Color.orange)
                         Spacer()
                         if !self.vm.asrAPIKey.isEmpty {
-                            Button(self.vm.revealAPIKey ? "隐藏" : "显示") {
+                            Button(VoketL10n.tr(self.vm.revealAPIKey ? "app.key.hide" : "app.key.show")) {
                                 self.vm.revealAPIKey.toggle()
                             }
                             .font(.caption)
@@ -327,7 +331,7 @@ struct SettingsView: View {
                                 self.vm.runConnectivityTest()
                             }
                         } label: {
-                            Text("粘贴并测试")
+                            Text(VoketL10n.tr("app.key.paste_and_test"))
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
@@ -342,14 +346,14 @@ struct SettingsView: View {
 
                     if self.vm.hasAPIKey {
                         HStack {
-                            Button("完成") {
+                            Button(VoketL10n.tr("app.key.done")) {
                                 withAnimation(.snappy(duration: 0.2)) {
                                     self.vm.isEditingAPIKey = false
                                 }
                             }
                             .font(.caption.weight(.semibold))
 
-                            Button("清空此 Key", role: .destructive) {
+                            Button(VoketL10n.tr("app.key.clear"), role: .destructive) {
                                 self.vm.clearCurrentAPIKey()
                             }
                             .font(.caption)
@@ -389,7 +393,7 @@ struct SettingsView: View {
                     Image(systemName: "bolt.horizontal.fill")
                         .font(.caption2)
                 }
-                Text(vm.isTestingConnection ? "测试中" : "测试")
+                Text(VoketL10n.tr(vm.isTestingConnection ? "app.key.testing" : "app.key.test"))
                     .font(.caption.weight(.semibold))
             }
             .padding(.horizontal, 10)
@@ -408,7 +412,7 @@ struct SettingsView: View {
 
         VStack(alignment: .leading, spacing: 11) {
             HStack {
-                Text("2. 识别模式与模型")
+                Text(VoketL10n.tr("app.section.mode"))
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 Text(ProviderCatalog.modeLatencyHint(for: self.vm.settings.pipelineMode))
@@ -417,7 +421,7 @@ struct SettingsView: View {
             }
 
             if supportedModes.count > 1 {
-                Picker("识别模式", selection: Binding(
+                Picker(VoketL10n.tr("app.picker.mode"), selection: Binding(
                     get: { self.vm.settings.pipelineMode },
                     set: { self.vm.switchPipelineMode($0, within: tab) }
                 )) {
@@ -429,7 +433,7 @@ struct SettingsView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text(self.vm.settings.pipelineMode == .directMultimodal ? "多模态直出模型" : "语音识别模型")
+                Text(VoketL10n.tr(self.vm.settings.pipelineMode == .directMultimodal ? "app.model.multimodal" : "app.model.asr"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -455,9 +459,9 @@ struct SettingsView: View {
             if self.vm.settings.pipelineMode == .realtimeStreaming {
                 Toggle(isOn: vm.settings.enableLiveSmartMode) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("口语顺滑去口癖 (SMART)")
+                        Text(VoketL10n.tr("app.toggle.smart_title"))
                             .font(.footnote.weight(.medium))
-                        Text("流式识别时自动过滤“嗯、呃、那个”并补齐自然标点")
+                        Text(VoketL10n.tr("app.toggle.smart_subtitle"))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -467,7 +471,7 @@ struct SettingsView: View {
 
             if self.vm.settings.pipelineMode == .twoStage {
                 VStack(alignment: .leading, spacing: 7) {
-                    Toggle("第二阶段大模型整理（去改口与排版）", isOn: vm.settings.enableCleanupInTwoStage)
+                    Toggle(VoketL10n.tr("app.toggle.two_stage_cleanup"), isOn: vm.settings.enableCleanupInTwoStage)
                         .font(.footnote.weight(.medium))
                         .tint(.green)
 
@@ -495,10 +499,10 @@ struct SettingsView: View {
             DisclosureGroup(isExpanded: vm.showAdvancedOptions) {
                 VStack(alignment: .leading, spacing: 10) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("自定义语音模型 ID")
+                        Text(VoketL10n.tr("app.advanced.custom_asr"))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
-                        TextField("输入模型 ID", text: vm.settings.asrModel)
+                        TextField(VoketL10n.tr("app.advanced.custom_asr_placeholder"), text: vm.settings.asrModel)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .font(.system(.caption, design: .monospaced))
@@ -508,10 +512,10 @@ struct SettingsView: View {
 
                     if self.vm.settings.pipelineMode == .twoStage && self.vm.settings.enableCleanupInTwoStage {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("自定义整理模型 ID")
+                            Text(VoketL10n.tr("app.advanced.custom_cleanup"))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
-                            TextField("输入整理模型 ID", text: vm.settings.cleanupModel)
+                            TextField(VoketL10n.tr("app.advanced.custom_cleanup_placeholder"), text: vm.settings.cleanupModel)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .font(.system(.caption, design: .monospaced))
@@ -519,26 +523,26 @@ struct SettingsView: View {
                                 .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
 
-                        Toggle("整理复用同一服务商与 Key", isOn: vm.settings.shareProviderForCleanup)
+                        Toggle(VoketL10n.tr("app.advanced.share_provider"), isOn: vm.settings.shareProviderForCleanup)
                             .font(.caption)
                             .tint(.green)
 
                         if !self.vm.settings.shareProviderForCleanup {
-                            Picker("整理服务商", selection: vm.settings.cleanupProvider) {
+                            Picker(VoketL10n.tr("app.advanced.cleanup_provider"), selection: vm.settings.cleanupProvider) {
                                 ForEach(CloudProviderKind.allCases) { p in
                                     Text(p.shortName).tag(p)
                                 }
                             }
                             .font(.caption)
 
-                            TextField("整理 Base URL", text: vm.settings.cleanupBaseURL)
+                            TextField(VoketL10n.tr("app.advanced.cleanup_base_url"), text: vm.settings.cleanupBaseURL)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .font(.system(.caption, design: .monospaced))
                                 .padding(8)
                                 .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-                            SecureField("整理独立 API Key（留空则读取对应服务商 Key）", text: vm.cleanupAPIKey)
+                            SecureField(VoketL10n.tr("app.advanced.cleanup_key_placeholder"), text: vm.cleanupAPIKey)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .font(.system(.caption, design: .monospaced))
@@ -551,25 +555,25 @@ struct SettingsView: View {
                     }
 
                     HStack {
-                        Text("识别语言偏好")
+                        Text(VoketL10n.tr("app.advanced.language_hint"))
                             .font(.caption)
                         Spacer()
-                        Picker("识别语言偏好", selection: vm.settings.languageHint) {
-                            Text("自动检测").tag("")
-                            Text("中文").tag("zh")
-                            Text("英文").tag("en")
-                            Text("日文").tag("ja")
+                        Picker(VoketL10n.tr("app.advanced.language_hint"), selection: vm.settings.languageHint) {
+                            Text(VoketL10n.tr("app.language.auto")).tag("")
+                            Text(VoketL10n.tr("app.language.zh")).tag("zh")
+                            Text(VoketL10n.tr("app.language.en")).tag("en")
+                            Text(VoketL10n.tr("app.language.ja")).tag("ja")
                         }
                         .labelsHidden()
                     }
 
-                    Toggle("英文单词结尾自动补空格", isOn: vm.settings.appendTrailingSpaceForLatin)
+                    Toggle(VoketL10n.tr("app.advanced.trailing_latin_space"), isOn: vm.settings.appendTrailingSpaceForLatin)
                         .font(.caption)
                         .tint(.green)
                 }
                 .padding(.top, 8)
             } label: {
-                Text("自定义模型 ID 与高级参数")
+                Text(VoketL10n.tr("app.advanced.title"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
             }
@@ -595,11 +599,11 @@ struct SettingsView: View {
     private func tryKeyboardCard(vm: Bindable<SettingsViewModel>) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("3. 立即试打")
+                Text(VoketL10n.tr("app.section.try"))
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 if !self.vm.testInputText.isEmpty {
-                    Button("清空") {
+                    Button(VoketL10n.tr("app.try.clear")) {
                         self.vm.testInputText = ""
                     }
                     .font(.caption.weight(.medium))
@@ -607,17 +611,17 @@ struct SettingsView: View {
                 }
             }
 
-            TextField("点此唤起键盘，切到 Voket 开口即打字…", text: vm.testInputText, axis: .vertical)
+            TextField(VoketL10n.tr("app.try.placeholder"), text: vm.testInputText, axis: .vertical)
                 .lineLimit(2...5)
                 .font(.body)
                 .padding(12)
                 .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
             VStack(alignment: .leading, spacing: 7) {
-                gestureTipRow(icon: "waveform", title: "按住说话", detail: "左滑取消 · 上滑锁定 · 搜索/发送框右滑直发")
-                gestureTipRow(icon: "arrow.uturn.backward", title: "长按撤销", detail: "免选区改写或翻译上句（选中文字也可开口改）")
-                gestureTipRow(icon: "arrow.left.and.right", title: "滑移光标", detail: "按住空格或在顶栏空白处左右滑")
-                gestureTipRow(icon: "delete.left", title: "长按退格", detail: "持续连删，按满 1 秒清空前文（点撤销可恢复）")
+                gestureTipRow(icon: "waveform", title: VoketL10n.tr("app.tip.hold_title"), detail: VoketL10n.tr("app.tip.hold_detail"))
+                gestureTipRow(icon: "arrow.uturn.backward", title: VoketL10n.tr("app.tip.undo_title"), detail: VoketL10n.tr("app.tip.undo_detail"))
+                gestureTipRow(icon: "arrow.left.and.right", title: VoketL10n.tr("app.tip.trackpad_title"), detail: VoketL10n.tr("app.tip.trackpad_detail"))
+                gestureTipRow(icon: "delete.left", title: VoketL10n.tr("app.tip.delete_title"), detail: VoketL10n.tr("app.tip.delete_detail"))
             }
             .padding(.top, 2)
         }
@@ -650,28 +654,28 @@ struct SettingsView: View {
         let vocabDetail = self.vm.settings.parsedVocabularyDetail
         let vocabSubtitle: String = {
             if vocabDetail.isEmpty {
-                return "支持专词与「错词 -> 正确词」映射"
+                return VoketL10n.tr("app.tools.vocab_empty")
             }
             if vocabDetail.mappings.isEmpty {
-                return "已配置 \(vocabDetail.asrTerms.count) 个专属热词"
+                return VoketL10n.tr("app.tools.vocab_terms_only", vocabDetail.asrTerms.count)
             }
-            return "已配置 \(vocabDetail.asrTerms.count) 个热词 · \(vocabDetail.mappings.count) 条纠错映射"
+            return VoketL10n.tr("app.tools.vocab_terms_and_maps", vocabDetail.asrTerms.count, vocabDetail.mappings.count)
         }()
 
         let totals = self.vm.historyTotals
         let historySubtitle: String = {
             if totals.recordCount == 0 && self.vm.history.isEmpty {
-                return "查看每次识别耗时与费用明细"
+                return VoketL10n.tr("app.tools.history_empty")
             }
             let count = max(totals.recordCount, self.vm.history.count)
             let costStr = totals.totalCost.formatted(zeroLabel: "")
             if !costStr.isEmpty {
-                return "累计 \(count) 条 · 约 \(costStr)"
+                return VoketL10n.tr("app.tools.history_with_cost", count, costStr)
             }
             if totals.totalTokens > 0 {
-                return "累计 \(count) 条 · \(totals.totalTokens) tok"
+                return VoketL10n.tr("app.tools.history_with_tokens", count, totals.totalTokens)
             }
-            return "累计 \(count) 条记录"
+            return VoketL10n.tr("app.tools.history_count_only", count)
         }()
 
         return VStack(spacing: 0) {
@@ -680,7 +684,7 @@ struct SettingsView: View {
             } label: {
                 toolRow(
                     icon: "character.book.closed.fill",
-                    title: "热词词典与整理规则",
+                    title: VoketL10n.tr("app.tools.vocab_title"),
                     subtitle: vocabSubtitle
                 )
             }
@@ -692,7 +696,7 @@ struct SettingsView: View {
             } label: {
                 toolRow(
                     icon: "clock.arrow.circlepath",
-                    title: "历史记录与用量",
+                    title: VoketL10n.tr("app.tools.history_title"),
                     subtitle: historySubtitle
                 )
             }
@@ -706,8 +710,8 @@ struct SettingsView: View {
             } label: {
                 toolRow(
                     icon: "keyboard.fill",
-                    title: "系统键盘与完全访问设置",
-                    subtitle: "设置 → 通用 → 键盘 → 开启「允许完全访问」",
+                    title: VoketL10n.tr("app.tools.system_keyboard_title"),
+                    subtitle: VoketL10n.tr("app.tools.system_keyboard_subtitle"),
                     trailingIcon: "arrow.up.right"
                 )
             }

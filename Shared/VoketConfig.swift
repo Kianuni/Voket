@@ -9,17 +9,17 @@ public enum CloudProviderKind: String, Codable, CaseIterable, Identifiable, Send
 
     public var displayName: String {
         switch self {
-        case .dashscope: "阿里云百炼 (DashScope)"
-        case .gemini: "Google Gemini"
-        case .openAICompatible: "OpenAI 兼容 (硅基流动 / Groq / Voxtral)"
+        case .dashscope: VoketL10n.tr("provider.display.dashscope")
+        case .gemini: VoketL10n.tr("provider.display.gemini")
+        case .openAICompatible: VoketL10n.tr("provider.display.openai_compat")
         }
     }
 
     public var shortName: String {
         switch self {
-        case .dashscope: "百炼"
-        case .gemini: "Gemini"
-        case .openAICompatible: "兼容"
+        case .dashscope: VoketL10n.tr("provider.short.dashscope")
+        case .gemini: VoketL10n.tr("provider.short.gemini")
+        case .openAICompatible: VoketL10n.tr("provider.short.openai_compat")
         }
     }
 
@@ -49,11 +49,11 @@ public enum CloudProviderKind: String, Codable, CaseIterable, Identifiable, Send
     public func shortName(forBaseURL baseURL: String) -> String {
         guard self == .openAICompatible else { return shortName }
         let lower = baseURL.lowercased()
-        if lower.contains("siliconflow") { return "硅基流动" }
+        if lower.contains("siliconflow") { return VoketL10n.tr("provider.short.siliconflow") }
         if lower.contains("groq.com") { return "Groq" }
         if lower.contains("mistral.ai") { return "Mistral" }
         if lower.contains("openai.com") { return "OpenAI" }
-        return "OpenAI兼容"
+        return VoketL10n.tr("provider.short.openai_compat_host")
     }
 }
 
@@ -69,17 +69,17 @@ public enum PipelineMode: String, Codable, CaseIterable, Identifiable, Sendable 
 
     public var displayName: String {
         switch self {
-        case .realtimeStreaming: "实时流式"
-        case .directMultimodal: "单次直出"
-        case .twoStage: "两段式"
+        case .realtimeStreaming: VoketL10n.tr("mode.display.realtime")
+        case .directMultimodal: VoketL10n.tr("mode.display.direct")
+        case .twoStage: VoketL10n.tr("mode.display.twostage")
         }
     }
 
     public var shortBadge: String {
         switch self {
-        case .realtimeStreaming: "流式"
-        case .directMultimodal: "直出"
-        case .twoStage: "两段式"
+        case .realtimeStreaming: VoketL10n.tr("mode.short.realtime")
+        case .directMultimodal: VoketL10n.tr("mode.short.direct")
+        case .twoStage: VoketL10n.tr("mode.short.twostage")
         }
     }
 }
@@ -100,31 +100,31 @@ public enum ProviderPreset: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .geminiLiveStream: "Gemini 实时流式（Live SMART · 极速推荐）"
-        case .dashscopeLiveStream: "阿里云百炼 · Qwen-Audio-4 实时流式（国内直连）"
-        case .siliconFlowSenseVoice: "硅基流动 · 开源 SenseVoiceSmall（国内直连）"
-        case .geminiDirect: "Gemini 3.5 Flash-Lite 单次直出"
-        case .geminiTwoStage: "Gemini Transcribe 1 + Helium"
-        case .dashscopeBeijing: "阿里云百炼（北京）Qwen-Audio-4"
-        case .dashscopeSingapore: "阿里云百炼（新加坡）Qwen-Audio-4"
-        case .groqFast: "Groq 极速 · 开源 Whisper V3 Turbo"
-        case .openAI: "OpenAI（GPT-4o Mini）"
-        case .customOpenAI: "自定义 OpenAI 兼容（Voxtral / 豆包 / 中转）"
+        case .geminiLiveStream: VoketL10n.tr("preset.title.gemini_live")
+        case .dashscopeLiveStream: VoketL10n.tr("preset.title.dashscope_live")
+        case .siliconFlowSenseVoice: VoketL10n.tr("preset.title.siliconflow")
+        case .geminiDirect: VoketL10n.tr("preset.title.gemini_direct")
+        case .geminiTwoStage: VoketL10n.tr("preset.title.gemini_twostage")
+        case .dashscopeBeijing: VoketL10n.tr("preset.title.dashscope_bj")
+        case .dashscopeSingapore: VoketL10n.tr("preset.title.dashscope_sg")
+        case .groqFast: VoketL10n.tr("preset.title.groq")
+        case .openAI: VoketL10n.tr("preset.title.openai")
+        case .customOpenAI: VoketL10n.tr("preset.title.custom")
         }
     }
 
     public var subtitle: String {
         switch self {
-        case .geminiLiveStream: "边说边传 + WebSocket 预热秒开 + SMART 去口癖与开口改字"
-        case .dashscopeLiveStream: "二进制低延迟 WebSocket + 即时权重热词，免代理边说边出字"
-        case .siliconFlowSenseVoice: "阿里开源非自回归 SenseVoice（10s 推理 ~70ms）+ Qwen 整理"
-        case .geminiDirect: "M4A 9倍压缩上传 + 连接预热，一次请求直出整理稿"
-        case .geminiTwoStage: "专用语音转写 + 热词偏置，再交由 Helium 整理"
-        case .dashscopeBeijing: "国内直连，qwen-audio-4-asr + qwen-flash 整理"
-        case .dashscopeSingapore: "国际区端点，qwen-audio-4-asr + qwen-flash 整理"
-        case .groqFast: "开源 Whisper Large V3 Turbo 秒级转写 + GPT-OSS 20B 整理"
-        case .openAI: "gpt-4o-mini-transcribe + gpt-4o-mini"
-        case .customOpenAI: "支持 Mistral Voxtral、豆包、OneAPI 等任意兼容端点"
+        case .geminiLiveStream: VoketL10n.tr("preset.subtitle.gemini_live")
+        case .dashscopeLiveStream: VoketL10n.tr("preset.subtitle.dashscope_live")
+        case .siliconFlowSenseVoice: VoketL10n.tr("preset.subtitle.siliconflow")
+        case .geminiDirect: VoketL10n.tr("preset.subtitle.gemini_direct")
+        case .geminiTwoStage: VoketL10n.tr("preset.subtitle.gemini_twostage")
+        case .dashscopeBeijing: VoketL10n.tr("preset.subtitle.dashscope_bj")
+        case .dashscopeSingapore: VoketL10n.tr("preset.subtitle.dashscope_sg")
+        case .groqFast: VoketL10n.tr("preset.subtitle.groq")
+        case .openAI: VoketL10n.tr("preset.subtitle.openai")
+        case .customOpenAI: VoketL10n.tr("preset.subtitle.custom")
         }
     }
 }
@@ -588,17 +588,17 @@ public struct VoketSettings: Codable, Equatable, Sendable {
         switch pipelineMode {
         case .realtimeStreaming:
             if asrProvider == .dashscope {
-                return "\(vendor) 实时流式"
+                return VoketL10n.tr("badge.dashscope_live", vendor)
             }
-            let modeTag = enableLiveSmartMode ? "SMART" : "原文"
-            return "\(vendor) 实时 · \(modeTag)"
+            let modeTag = enableLiveSmartMode ? "SMART" : VoketL10n.tr("badge.live_raw")
+            return VoketL10n.tr("badge.live_with_tag", vendor, modeTag)
         case .directMultimodal:
             return "\(vendor) · \(modelLabel)"
         case .twoStage:
             if enableCleanupInTwoStage && !cleanupModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return "\(vendor) · \(modelLabel) → \(cleanupModel)"
             }
-            return "\(vendor) · \(modelLabel) (仅转写)"
+            return VoketL10n.tr("badge.asr_only", vendor, modelLabel)
         }
     }
 }

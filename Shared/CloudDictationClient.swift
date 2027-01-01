@@ -11,34 +11,34 @@ public enum CloudDictationError: LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .missingAPIKey(let provider):
-            "未配置 \(provider) API Key，请先在 Voket App 中填写。"
+            VoketL10n.tr("error.missing_api_key", provider)
         case .invalidEndpoint(let raw):
-            "接口地址无效：\(raw)"
+            VoketL10n.tr("error.invalid_endpoint", raw)
         case .emptyAudio:
-            "未检测到有效人声，请靠近麦克风重试。"
+            VoketL10n.tr("error.empty_audio")
         case .httpError(let code, let message):
             Self.friendlyHTTPError(statusCode: code, detail: message)
         case .emptyResponse:
-            "云端返回为空，请重试或检查模型名。"
+            VoketL10n.tr("error.empty_response")
         case .networkFailure(let detail):
-            "网络请求失败：\(detail)"
+            VoketL10n.tr("error.network_failure", detail)
         }
     }
 
     private static func friendlyHTTPError(statusCode: Int, detail: String) -> String {
         let concise = detail.trimmingCharacters(in: .whitespacesAndNewlines)
-        let suffix = concise.isEmpty ? "" : "（\(String(concise.prefix(100)))）"
+        let suffix = concise.isEmpty ? "" : VoketL10n.tr("error.detail_paren", String(concise.prefix(100)))
         switch statusCode {
         case 401, 403:
-            return "API Key 无效或无权限 (\(statusCode))\(suffix)"
+            return VoketL10n.tr("error.http_auth", statusCode, suffix)
         case 404:
-            return "模型名或接口路径不存在 (404)\(suffix)"
+            return VoketL10n.tr("error.http_not_found", suffix)
         case 429:
-            return "请求频率或额度受限 (429)\(suffix)"
+            return VoketL10n.tr("error.http_rate_limit", suffix)
         case 500...599:
-            return "云端服务暂时异常 (\(statusCode))\(suffix)"
+            return VoketL10n.tr("error.http_server", statusCode, suffix)
         default:
-            return "请求失败 (\(statusCode))\(suffix)"
+            return VoketL10n.tr("error.http_generic", statusCode, suffix)
         }
     }
 }
@@ -401,7 +401,7 @@ public struct CloudDictationClient: Sendable {
                     timeoutSeconds: min(settings.timeoutSeconds, 12)
                 )
             case .openAICompatible:
-                throw CloudDictationError.invalidEndpoint("实时流式 WebSocket 当前支持 Google Gemini 与阿里云百炼；硅基流动/Groq 请选择两段式或单次直出。")
+                throw CloudDictationError.invalidEndpoint(VoketL10n.tr("error.realtime_unsupported_provider"))
             }
         }
 
@@ -435,20 +435,20 @@ public struct CloudDictationClient: Sendable {
                 languageHint: settings.languageHint,
                 timeoutSeconds: min(settings.timeoutSeconds, 20)
             )
-            return "ASR 接口连接正常 (\(settings.asrModel))"
+            return VoketL10n.tr("connectivity.asr_ok", settings.asrModel)
         }
 
         let reply = try await polishTranscript(
-            transcript: "连通性测试，请直接回复OK",
+            transcript: "Connectivity test, reply with OK only.",
             provider: targetProvider,
             baseURL: targetBaseURL,
             model: targetModel,
             apiKey: targetKey,
-            systemPrompt: "只回复 OK，不要添加任何其他内容。",
+            systemPrompt: "Reply with OK only and nothing else.",
             timeoutSeconds: min(settings.timeoutSeconds, 20)
         )
         let tokSuffix = reply.usage.map { " · \($0.totalTokens) tok" } ?? ""
-        return "连接成功 (\(targetModel))：\(reply.text.prefix(24))\(tokSuffix)"
+        return VoketL10n.tr("connectivity.llm_ok", targetModel, String(reply.text.prefix(24)), tokSuffix)
     }
 
     // MARK: - Cross-Provider Routing & Shared Parsers
@@ -579,10 +579,10 @@ public struct CloudDictationClient: Sendable {
             (data, response) = try await session.data(for: request)
         } catch let error as URLError {
             if error.code == .timedOut {
-                throw CloudDictationError.networkFailure("请求超时")
+                throw CloudDictationError.networkFailure(VoketL10n.tr("error.timeout"))
             }
             if error.code == .notConnectedToInternet {
-                throw CloudDictationError.networkFailure("当前无网络连接")
+                throw CloudDictationError.networkFailure(VoketL10n.tr("error.offline"))
             }
             throw CloudDictationError.networkFailure(error.localizedDescription)
         } catch {
@@ -590,7 +590,7 @@ public struct CloudDictationClient: Sendable {
         }
 
         guard let http = response as? HTTPURLResponse else {
-            throw CloudDictationError.networkFailure("无效的服务器响应")
+            throw CloudDictationError.networkFailure(VoketL10n.tr("error.invalid_server_response"))
         }
         guard (200...299).contains(http.statusCode) else {
             let rawMsg = Self.extractErrorMessage(from: data)

@@ -23,7 +23,7 @@ struct PromptAndVocabularyView: View {
             Section {
                 VStack(spacing: 10) {
                     HStack(spacing: 10) {
-                        TextField("添加专词或人名，如 SwiftPM", text: $newRightTerm)
+                        TextField(VoketL10n.tr("vocab.right_placeholder"), text: $newRightTerm)
                             .font(.subheadline)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -36,7 +36,7 @@ struct PromptAndVocabularyView: View {
                         Button {
                             commitNewEntry()
                         } label: {
-                            Text("添加")
+                            Text(VoketL10n.tr("vocab.add"))
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
@@ -55,7 +55,7 @@ struct PromptAndVocabularyView: View {
                         Image(systemName: "arrow.triangle.2.circlepath")
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
-                        TextField("常见误听（选填，如 压某 → YAML）", text: $newWrongTerm)
+                        TextField(VoketL10n.tr("vocab.wrong_placeholder"), text: $newWrongTerm)
                             .font(.caption)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -69,7 +69,7 @@ struct PromptAndVocabularyView: View {
                 .padding(.vertical, 2)
 
                 if entries.isEmpty {
-                    Text("暂未添加专属词汇")
+                    Text(VoketL10n.tr("vocab.empty"))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 } else {
@@ -80,27 +80,27 @@ struct PromptAndVocabularyView: View {
                 }
             } header: {
                 HStack {
-                    Text("专属热词与误听纠错")
+                    Text(VoketL10n.tr("vocab.section_header"))
                     Spacer()
-                    Text("共 \(entries.count) 条")
+                    Text(VoketL10n.tr("vocab.count", entries.count))
                         .font(.caption)
                 }
             } footer: {
-                Text("只填第一行即添加为语音识别热词；同时填写「常见误听」后会同步提供给整理模型做精准替换。左滑条目可删除。")
+                Text(VoketL10n.tr("vocab.section_footer"))
             }
 
             Section {
                 TextEditor(text: $settings.cleanupPrompt)
                     .frame(minHeight: 160)
                     .font(.footnote)
-                Button("恢复默认整理提示词") {
+                Button(VoketL10n.tr("vocab.reset_prompt")) {
                     settings.cleanupPrompt = VoketSettings.defaultCleanupPrompt
                 }
             } header: {
-                Text("整理系统提示词（单次直出与两段式生效）")
+                Text(VoketL10n.tr("vocab.prompt_header"))
             }
         }
-        .navigationTitle("热词与整理规则")
+        .navigationTitle(VoketL10n.tr("vocab.nav_title"))
         .onAppear {
             entries = VoketSettings.parseVocabularyEntries(settings.customVocabularyText)
         }
@@ -128,7 +128,7 @@ struct PromptAndVocabularyView: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Text("纠错")
+                Text(VoketL10n.tr("vocab.badge_fix"))
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 7)

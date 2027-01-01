@@ -133,6 +133,14 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         let wasCapturing = (capture.activeOwnerID == captureOwnerID) && capture.isCapturing
         coordinator.handleViewWillDisappear(isCapturing: wasCapturing)
         capture.releaseOwnership(ownerID: captureOwnerID)
+        if MemoryWatchdogPolicy.shouldReleaseIdleEngine(
+            footprintMB: ProcessMemorySampler.currentPhysicalFootprintMB(),
+            isCapturing: capture.isCapturing,
+            phase: coordinator.phase
+        ) {
+            coordinator.handleMemoryWarning()
+            capture.releaseForMemoryWarning()
+        }
     }
 
     override func didReceiveMemoryWarning() {
@@ -198,8 +206,10 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             case .loading, .idle:
                 self.isHandsFreeLocked = false
                 self.resetHeroDragState()
+                self.liveTimerLabel.textColor = self.mutedCaptionColor
             case .startingMic:
                 self.liveTimerLabel.text = "00:00"
+                self.liveTimerLabel.textColor = self.mutedCaptionColor
                 self.updateUI(statusMessage: nil, animated: true)
             case .recording:
                 self.impactRigid.impactOccurred(intensity: 0.72)
@@ -208,6 +218,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                 self.isHandsFreeLocked = false
                 self.resetHeroDragState()
                 self.liveTimerLabel.text = ""
+                self.liveTimerLabel.textColor = self.mutedCaptionColor
                 self.modePill.setSelectedMode(self.coordinator.activeSettings.pipelineMode, animated: false)
                 self.updateUI(statusMessage: nil, animated: true)
             }
@@ -271,7 +282,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                     self.updateUI(statusMessage: statusMessage, isError: false, animated: true, autoDismissAfter: autoDismissAfter)
                 } else {
                     self.notificationHaptic.notificationOccurred(.warning)
-                    self.updateUI(statusMessage: "光标已移动 · 改写结果已存历史", isError: false, animated: true, autoDismissAfter: 3.2)
+                    self.updateUI(statusMessage: VoketL10n.tr("keyboard.notice.cursor_moved"), isError: false, animated: true, autoDismissAfter: 3.2)
                 }
 
             case .deletedSelection(let statusMessage, let autoDismissAfter):
@@ -281,7 +292,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
 
             case .blockedByTargetSwitch(let showNotice):
                 if showNotice {
-                    self.updateUI(statusMessage: "输入框已切换 · 结果已存入历史", isError: false, animated: true)
+                    self.updateUI(statusMessage: VoketL10n.tr("keyboard.notice.field_switched"), isError: false, animated: true)
                 } else {
                     self.updateUI(animated: false)
                 }
@@ -380,26 +391,26 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
 
         guard hasFullAccess else {
             notificationHaptic.notificationOccurred(.warning)
-            updateUI(statusMessage: "请在系统设置中开启「允许完全访问」", isError: true, animated: false)
+            updateUI(statusMessage: VoketL10n.tr("keyboard.error.full_access"), isError: true, animated: false)
             return
         }
         guard AVAudioApplication.shared.recordPermission == .granted else {
             notificationHaptic.notificationOccurred(.warning)
-            updateUI(statusMessage: "请先打开 Voket 授予麦克风权限", isError: true, animated: false)
+            updateUI(statusMessage: VoketL10n.tr("keyboard.error.mic_permission"), isError: true, animated: false)
             return
         }
 
         let keys = coordinator.configStore.resolvedAPIKeys(for: settings)
         guard !keys.asrKey.isEmpty else {
             notificationHaptic.notificationOccurred(.warning)
-            updateUI(statusMessage: "请先在 Voket 填写 \(settings.asrShortVendorName) API Key", isError: true, animated: false)
+            updateUI(statusMessage: VoketL10n.tr("keyboard.error.missing_key", settings.asrShortVendorName), isError: true, animated: false)
             return
         }
 
         guard capture.isReady else {
             attachSharedCapture()
             coordinator.pendingAutoStartAfterCaptureReady = true
-            updateUI(statusMessage: "语音模块唤醒中…", animated: false)
+            updateUI(statusMessage: VoketL10n.tr("keyboard.status.waking"), animated: false)
             return
         }
 
@@ -436,10 +447,10 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             for _ in 0..<count {
                 textDocumentProxy.deleteBackward()
             }
-            updateUI(statusMessage: "已撤销", animated: true, autoDismissAfter: 2.0)
+            updateUI(statusMessage: VoketL10n.tr("keyboard.status.undone"), animated: true, autoDismissAfter: 2.0)
         case .restoreCleared(let text):
             textDocumentProxy.insertText(text)
-            updateUI(statusMessage: "已恢复", animated: true, autoDismissAfter: 2.0)
+            updateUI(statusMessage: VoketL10n.tr("keyboard.status.restored"), animated: true, autoDismissAfter: 2.0)
         }
     }
 
@@ -591,7 +602,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
 
         impactMedium.impactOccurred()
         coordinator.recordClearAllUndo(fullCleared)
-        updateUI(statusMessage: "已清空 · 点撤销可恢复", isError: false, animated: true, autoDismissAfter: 3.4)
+        updateUI(statusMessage: VoketL10n.tr("keyboard.status.cleared_before_cursor"), isError: false, animated: true, autoDismissAfter: 3.4)
     }
 
     private func stopBackspaceTimers() {

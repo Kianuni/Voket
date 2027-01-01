@@ -368,11 +368,11 @@ public final class KeyboardDictationCoordinator {
         phase = .startingMic
         let preparingPlaceholder: String
         if activeTrailingReplaceTarget != nil {
-            preparingPlaceholder = "准备改写上句…"
+            preparingPlaceholder = VoketL10n.tr("coordinator.preview.preparing_revise_last")
         } else if selectedText != nil {
-            preparingPlaceholder = "准备改写…"
+            preparingPlaceholder = VoketL10n.tr("coordinator.preview.preparing_edit")
         } else {
-            preparingPlaceholder = "准备中…"
+            preparingPlaceholder = VoketL10n.tr("coordinator.preview.preparing")
         }
         onLivePreviewChanged?(preparingPlaceholder, true)
         onRecordingDurationChanged?(0)
@@ -389,11 +389,11 @@ public final class KeyboardDictationCoordinator {
         if livePreviewText.isEmpty {
             let listeningPlaceholder: String
             if activeTrailingReplaceTarget != nil {
-                listeningPlaceholder = "改写上句 · 说出指令…"
+                listeningPlaceholder = VoketL10n.tr("coordinator.preview.listening_revise_last")
             } else if activeSelectedTextForEdit != nil {
-                listeningPlaceholder = "说出修改指令…"
+                listeningPlaceholder = VoketL10n.tr("coordinator.preview.listening_edit")
             } else {
-                listeningPlaceholder = "正在聆听…"
+                listeningPlaceholder = VoketL10n.tr("coordinator.preview.listening")
             }
             onLivePreviewChanged?(listeningPlaceholder, true)
         }
@@ -469,7 +469,7 @@ public final class KeyboardDictationCoordinator {
                     activeTrailingReplaceTarget = nil
                     autoSubmitReturnOnCompletion = false
                     phase = .idle
-                    onCompletion?(.statusNotice(message: "录音被中断（\(detail)）", isError: true, autoDismissAfter: nil))
+                    onCompletion?(.statusNotice(message: VoketL10n.tr("coordinator.error.interrupted", detail), isError: true, autoDismissAfter: nil))
                 }
             case .failed(let detail):
                 coordLog.error("capture failed during live stream: \(detail, privacy: .public)")
@@ -480,7 +480,7 @@ public final class KeyboardDictationCoordinator {
                 activeTrailingReplaceTarget = nil
                 autoSubmitReturnOnCompletion = false
                 phase = .idle
-                onCompletion?(.statusNotice(message: "麦克风启动失败：\(detail)", isError: true, autoDismissAfter: nil))
+                onCompletion?(.statusNotice(message: VoketL10n.tr("coordinator.error.mic_start_failed", detail), isError: true, autoDismissAfter: nil))
             }
             return
         }
@@ -498,7 +498,7 @@ public final class KeyboardDictationCoordinator {
                 activeTrailingReplaceTarget = nil
                 autoSubmitReturnOnCompletion = false
                 phase = .idle
-                onCompletion?(.statusNotice(message: "录音被中断（\(detail)）", isError: true, autoDismissAfter: nil))
+                onCompletion?(.statusNotice(message: VoketL10n.tr("coordinator.error.interrupted", detail), isError: true, autoDismissAfter: nil))
             }
         case .failed(let detail):
             coordLog.error("capture failed: \(detail, privacy: .public)")
@@ -507,7 +507,7 @@ public final class KeyboardDictationCoordinator {
             activeTrailingReplaceTarget = nil
             autoSubmitReturnOnCompletion = false
             phase = .idle
-            onCompletion?(.statusNotice(message: "麦克风启动失败：\(detail)", isError: true, autoDismissAfter: nil))
+            onCompletion?(.statusNotice(message: VoketL10n.tr("coordinator.error.mic_start_failed", detail), isError: true, autoDismissAfter: nil))
         }
     }
 
@@ -531,9 +531,9 @@ public final class KeyboardDictationCoordinator {
 
         defer { pendingSnapshot?.cleanup() }
         if let pendingSnapshot,
-           let meta = failedVault.save(pcmData: pendingSnapshot.data, selectedTextForEdit: pendingEdit, errorSummary: "用户手动暂停") {
+           let meta = failedVault.save(pcmData: pendingSnapshot.data, selectedTextForEdit: pendingEdit, errorSummary: VoketL10n.tr("coordinator.vault.paused_reason")) {
             let secs = max(1, Int(meta.audioSeconds.rounded()))
-            onCompletion?(.statusNotice(message: "↻ 已暂停（\(secs)s 录音已保留）· 点此重试", isError: true, autoDismissAfter: nil))
+            onCompletion?(.statusNotice(message: VoketL10n.tr("coordinator.status.paused_saved", secs), isError: true, autoDismissAfter: nil))
         } else {
             onCompletion?(.cancelledToIdle)
         }
@@ -641,7 +641,7 @@ public final class KeyboardDictationCoordinator {
         guard WAVEncoder.hasAudibleSpeech(captured.data) else {
             captured.cleanup()
             phase = .idle
-            onCompletion?(.statusNotice(message: "未检测到人声", isError: false, autoDismissAfter: 2.2))
+            onCompletion?(.statusNotice(message: VoketL10n.tr("coordinator.status.no_speech"), isError: false, autoDismissAfter: 2.2))
             return
         }
 
@@ -653,13 +653,16 @@ public final class KeyboardDictationCoordinator {
         phase = .processing
 
         if isAutoFallback {
-            onLivePreviewChanged?("网络重连补发中…", true)
+            onLivePreviewChanged?(VoketL10n.tr("coordinator.preview.fallback_retrying"), true)
         } else if trailingTarget != nil {
-            onLivePreviewChanged?("正在改写上句…", true)
+            onLivePreviewChanged?(VoketL10n.tr("coordinator.preview.revising_last"), true)
         } else if editSelection != nil {
-            onLivePreviewChanged?("正在改写选中文本…", true)
+            onLivePreviewChanged?(VoketL10n.tr("coordinator.preview.editing_selection"), true)
         } else {
-            onLivePreviewChanged?(settings.pipelineMode == .directMultimodal ? "整理中…" : "识别中…", true)
+            onLivePreviewChanged?(
+                VoketL10n.tr(settings.pipelineMode == .directMultimodal ? "coordinator.preview.polishing" : "coordinator.preview.transcribing"),
+                true
+            )
         }
 
         let sessionToken = activeDictationToken ?? UUID()
@@ -796,7 +799,7 @@ public final class KeyboardDictationCoordinator {
         }
         if let trailingTarget {
             let msg = finalText.isEmpty
-                ? "已删除上句"
+                ? VoketL10n.tr("coordinator.status.deleted_last")
                 : DictationStatusFormatter.completionMessage(
                     waitSec: waitSec,
                     totalTokens: usage?.totalTokens,
@@ -819,9 +822,9 @@ public final class KeyboardDictationCoordinator {
             if wasEdit {
                 lastUndoAction = nil
                 lastInsertedUtterance = nil
-                onCompletion?(.deletedSelection(statusMessage: "已清除选中文本", autoDismissAfter: 2.4))
+                onCompletion?(.deletedSelection(statusMessage: VoketL10n.tr("coordinator.status.cleared_selection"), autoDismissAfter: 2.4))
             } else {
-                onCompletion?(.statusNotice(message: "未识别到有效文字", isError: false, autoDismissAfter: 2.2))
+                onCompletion?(.statusNotice(message: VoketL10n.tr("coordinator.status.no_text"), isError: false, autoDismissAfter: 2.2))
             }
             return
         }
@@ -862,8 +865,10 @@ public final class KeyboardDictationCoordinator {
         if let meta = failedVault.save(pcmData: pcm, selectedTextForEdit: editSelection, errorSummary: errorMessage) {
             let secs = max(1, Int(meta.audioSeconds.rounded()))
             let conciseErr = String(errorMessage.prefix(24))
-            let detail = conciseErr.isEmpty ? "" : "（\(conciseErr)）"
-            onCompletion?(.statusNotice(message: "↻ \(secs)s 已保留\(detail) · 点此重试", isError: true, autoDismissAfter: nil))
+            let message = conciseErr.isEmpty
+                ? VoketL10n.tr("coordinator.status.failed_saved", secs)
+                : VoketL10n.tr("coordinator.status.failed_saved_with_detail", secs, conciseErr)
+            onCompletion?(.statusNotice(message: message, isError: true, autoDismissAfter: nil))
         } else {
             onCompletion?(.statusNotice(message: errorMessage, isError: true, autoDismissAfter: nil))
         }

@@ -149,17 +149,17 @@ public enum AutoSendPolicy {
     public static func actionCaption(for returnKeyTypeRawValue: Int?) -> String {
         switch returnKeyTypeRawValue {
         case TextContextFormatter.returnKeySendRawValue:
-            return "松手直发"
+            return VoketL10n.tr("keyboard.autosend.send")
         case TextContextFormatter.returnKeySearchRawValue,
              TextContextFormatter.returnKeyGoogleRawValue,
              TextContextFormatter.returnKeyYahooRawValue:
-            return "松手直搜"
+            return VoketL10n.tr("keyboard.autosend.search")
         case TextContextFormatter.returnKeyGoRawValue:
-            return "松手前往"
+            return VoketL10n.tr("keyboard.autosend.go")
         case TextContextFormatter.returnKeyDoneRawValue:
-            return "松手完成"
+            return VoketL10n.tr("keyboard.autosend.done")
         default:
-            return "松手提交"
+            return VoketL10n.tr("keyboard.autosend.submit")
         }
     }
 }
@@ -303,18 +303,46 @@ public enum DictationStatusFormatter {
         let tokSuffix = (totalTokens ?? 0) > 0 ? " · \(totalTokens!) tok" : ""
 
         if isLastUtteranceRevision {
-            return "已改写上句 · \(timeStr)\(tokSuffix)"
+            return VoketL10n.tr("keyboard.complete.revised_last", timeStr, tokSuffix)
         }
         if autoSubmitted {
-            return "已提交 · \(timeStr)\(tokSuffix)"
+            return VoketL10n.tr("keyboard.complete.submitted", timeStr, tokSuffix)
         }
         if wasEdit {
-            return "已改写 · \(timeStr)\(tokSuffix)"
+            return VoketL10n.tr("keyboard.complete.edited", timeStr, tokSuffix)
         }
         if includeHoldUndoOnboardingHint {
-            return "\(timeStr) · 长按撤销可改写"
+            return VoketL10n.tr("keyboard.complete.hold_undo_hint", timeStr)
         }
         return "\(timeStr)\(tokSuffix)"
+    }
+}
+
+// MARK: - Proactive Jetsam Memory Watchdog & Long-Recording Warning
+
+public enum MemoryWatchdogPolicy {
+    /// Proactive idle cleanup threshold kept safely below the iOS ~45-55 MB keyboard extension Jetsam limit.
+    public static let idleReleaseThresholdMB: Double = 28.0
+
+    /// Returns `true` when the keyboard disappears while idle and physical footprint has reached the watchdog threshold.
+    public static func shouldReleaseIdleEngine(
+        footprintMB: Double?,
+        isCapturing: Bool,
+        phase: KeyboardPhase
+    ) -> Bool {
+        guard !isCapturing, phase == .idle || phase == .loading, let mb = footprintMB else {
+            return false
+        }
+        return mb >= idleReleaseThresholdMB
+    }
+}
+
+public enum RecordingDurationWarningPolicy {
+    /// Subtle amber timer tint starts at 90s while approaching the 120s (`WAVEncoder.maxPCMBytes`) hard cap.
+    public static let warningThresholdSeconds: Double = 90.0
+
+    public static func isApproachingLimit(seconds: Double) -> Bool {
+        seconds >= warningThresholdSeconds
     }
 }
 

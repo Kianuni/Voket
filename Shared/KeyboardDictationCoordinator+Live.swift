@@ -25,7 +25,7 @@ extension KeyboardDictationCoordinator {
             live.cancel()
             liveSession = nil
             phase = .idle
-            onCompletion?(.statusNotice(message: "未检测到人声", isError: false, autoDismissAfter: 2.2))
+            onCompletion?(.statusNotice(message: VoketL10n.tr("coordinator.status.no_speech"), isError: false, autoDismissAfter: 2.2))
             return
         }
 
@@ -47,7 +47,10 @@ extension KeyboardDictationCoordinator {
         inFlightEditSelectionForCancelSave = editSelection
         phase = .processing
         if livePreviewText.isEmpty {
-            onLivePreviewChanged?(trailingTarget != nil ? "正在改写上句…" : (wasEdit ? "正在完成改写…" : "定稿中…"), true)
+            let key = trailingTarget != nil
+                ? "coordinator.preview.revising_last"
+                : (wasEdit ? "coordinator.preview.finishing_edit" : "coordinator.preview.finalizing")
+            onLivePreviewChanged?(VoketL10n.tr(key), true)
         }
 
         let keys = configStore.resolvedAPIKeys(for: settings)
@@ -108,7 +111,10 @@ extension KeyboardDictationCoordinator {
                !selectedForEdit.isEmpty,
                settings.asrProvider != .gemini,
                !rawCommandText.isEmpty {
-                self.onLivePreviewChanged?(trailingTarget != nil ? "正在改写上句…" : "正在按指令改写…", true)
+                self.onLivePreviewChanged?(
+                    VoketL10n.tr(trailingTarget != nil ? "coordinator.preview.revising_last" : "coordinator.preview.applying_edit"),
+                    true
+                )
                 let editStart = ContinuousClock.now
                 do {
                     let edited = try await self.pipeline.applySpeakToEdit(

@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>zh_CN</string>
+    <string>$(DEVELOPMENT_LANGUAGE)</string>
     <key>CFBundleDisplayName</key>
     <string>Voket</string>
     <key>CFBundleExecutable</key>
@@ -21,7 +21,7 @@
     <key>CFBundleVersion</key>
     <string>$(CURRENT_PROJECT_VERSION)</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Voket 语音键盘需要麦克风权限，以便在不跳转宿主应用的情况下直接录音转写。</string>
+    <string>The Voket keyboard needs microphone access to record and transcribe speech without switching apps.</string>
     <key>VoketAppGroupID</key>
     <string>group.$(VOKET_BUNDLE_PREFIX).Voket</string>
     <key>VoketKeychainService</key>
@@ -37,7 +37,7 @@
             <key>PrefersRightToLeft</key>
             <false/>
             <key>PrimaryLanguage</key>
-            <string>zh-Hans</string>
+            <string>mul</string>
             <key>RequestsOpenAccess</key>
             <true/>
         </dict>

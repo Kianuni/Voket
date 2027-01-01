@@ -67,18 +67,15 @@ final class VoketModePill: UIControl {
     func setSelectedMode(_ mode: PipelineMode, animated: Bool) {
         currentMode = mode
         let symbolName: String
-        let labelText: String
         switch mode {
         case .realtimeStreaming:
             symbolName = "waveform"
-            labelText = "流式"
         case .directMultimodal:
             symbolName = "bolt.fill"
-            labelText = "直出"
         case .twoStage:
             symbolName = "sparkles"
-            labelText = "两段"
         }
+        let labelText = mode.shortBadge
 
         let apply = {
             self.iconView.image = UIImage(

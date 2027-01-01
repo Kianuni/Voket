@@ -233,7 +233,7 @@ public final class GeminiLiveTranscribeSession: RealtimeTranscribeSessionProtoco
 
         let timeoutTask = Task {
             try? await Task.sleep(for: .seconds(timeoutSeconds))
-            live.resolveSetup(with: CloudDictationError.networkFailure("WebSocket 握手超时"))
+            live.resolveSetup(with: CloudDictationError.networkFailure(VoketL10n.tr("connectivity.gemini_ws_timeout")))
         }
 
         do {
@@ -259,7 +259,7 @@ public final class GeminiLiveTranscribeSession: RealtimeTranscribeSessionProtoco
             timeoutTask.cancel()
             live.close()
             let cleanModel = model.replacingOccurrences(of: "models/", with: "")
-            return "实时流式 WebSocket 连接正常 (\(cleanModel))"
+            return VoketL10n.tr("connectivity.gemini_ws_ok", cleanModel)
         } catch {
             timeoutTask.cancel()
             live.close()
@@ -331,7 +331,7 @@ public final class GeminiLiveTranscribeSession: RealtimeTranscribeSessionProtoco
                     let friendly: Error
                     if closeCode != .invalid && closeCode != .normalClosure {
                         let detail = closeReason.isEmpty ? "WS close \(closeCode.rawValue)" : "\(closeCode.rawValue): \(closeReason)"
-                        friendly = CloudDictationError.networkFailure("实时流式连接中断（\(detail)）")
+                        friendly = CloudDictationError.networkFailure(VoketL10n.tr("error.live_disconnected", detail))
                     } else {
                         friendly = CloudDictationError.networkFailure(error.localizedDescription)
                     }

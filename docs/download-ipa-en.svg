@@ -1,9 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="268" height="46" viewBox="0 0 268 46" role="img" aria-label="Download Voket 1.2.0 IPA">
+<svg xmlns="http://www.w3.org/2000/svg" width="268" height="46" viewBox="0 0 268 46" role="img" aria-label="Download Voket 1.2.1 IPA">
   <rect x="0.5" y="0.5" width="267" height="45" rx="12" fill="#141518" stroke="#FFFFFF" stroke-opacity="0.14"/>
   <g transform="translate(22 14)" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
     <path d="M9 2v11"/>
     <path d="M4.5 8.5L9 13l4.5-4.5"/>
     <path d="M3 16h12"/>
   </g>
-  <text x="48" y="28" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" letter-spacing="-0.2">Download Voket 1.2.0 (IPA)</text>
+  <text x="48" y="28" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" letter-spacing="-0.2">Download Voket 1.2.1 (IPA)</text>
 </svg>

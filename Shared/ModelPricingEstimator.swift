@@ -234,9 +234,10 @@ public enum ModelPricingEstimator {
             )
             : nil
 
-        if summary.contains("百炼") {
-            let asrModel = summary.contains("实时") ? "qwen-audio-4-asr-streaming" : "qwen-audio-4-asr"
-            let hasCleanupTokens = usage != nil && (entry.cleanupMs > 0 || summary.contains("实时"))
+        if summary.contains("百炼") || summary.contains("Bailian") || summary.contains("DashScope") {
+            let isRealtime = summary.contains("实时") || summary.contains("Live")
+            let asrModel = isRealtime ? "qwen-audio-4-asr-streaming" : "qwen-audio-4-asr"
+            let hasCleanupTokens = usage != nil && (entry.cleanupMs > 0 || isRealtime)
             return estimate(
                 asrProvider: .dashscope,
                 asrBaseURL: "https://dashscope.aliyuncs.com",
@@ -252,7 +253,7 @@ public enum ModelPricingEstimator {
         }
         if summary.contains("Gemini") {
             let model: String
-            if summary.contains("实时") {
+            if summary.contains("实时") || summary.contains("Live") {
                 model = "gemini-transcribe-live-1"
             } else if summary.contains("helium") {
                 model = "gemini-helium"
@@ -270,7 +271,7 @@ public enum ModelPricingEstimator {
                 outputCharCount: entry.finalText.count
             )
         }
-        if summary.contains("硅基流动") {
+        if summary.contains("硅基流动") || summary.contains("SiliconFlow") {
             return .zero
         }
         if summary.contains("Groq") {

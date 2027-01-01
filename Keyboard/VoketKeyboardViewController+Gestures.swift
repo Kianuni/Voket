@@ -232,7 +232,7 @@ extension VoketKeyboardViewController {
                 self.resetReturnDragCueStyle()
                 self.livePreviewCard.layer.borderColor = UIColor.systemRed.withAlphaComponent(0.45).cgColor
                 self.livePreviewLabel.attributedText = nil
-                self.livePreviewLabel.text = "松手取消本次录音"
+                self.livePreviewLabel.text = VoketL10n.tr("keyboard.drag.cancel")
                 self.livePreviewLabel.textColor = .systemRed
 
             case .autoSend:
@@ -553,6 +553,7 @@ extension VoketKeyboardViewController {
         livePreviewLabel.numberOfLines = 2
         livePreviewLabel.lineBreakMode = .byTruncatingHead
         liveTimerLabel.text = ""
+        liveTimerLabel.textColor = mutedCaptionColor
         updateUI(animated: true)
     }
 
@@ -582,7 +583,7 @@ extension VoketKeyboardViewController {
         ]
 
         if slice.prefix.isEmpty && slice.suffix.isEmpty {
-            result.append(NSAttributedString(string: "左右滑动移光标", attributes: edgeAttrs))
+            result.append(NSAttributedString(string: VoketL10n.tr("keyboard.trackpad.empty"), attributes: edgeAttrs))
         } else {
             if slice.hasMoreBefore {
                 result.append(NSAttributedString(string: "…", attributes: edgeAttrs))
@@ -599,6 +600,7 @@ extension VoketKeyboardViewController {
         livePreviewLabel.textAlignment = .center
         livePreviewLabel.lineBreakMode = .byClipping
         livePreviewLabel.attributedText = result
+        liveTimerLabel.textColor = mutedCaptionColor
         liveTimerLabel.text = "◀ ▶"
     }
 

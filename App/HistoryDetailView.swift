@@ -13,18 +13,18 @@ struct HistoryDetailView: View {
         List {
             if totals.recordCount > 0 || !history.isEmpty {
                 Section {
-                    LabeledContent("累计记录条数", value: "\(totals.recordCount) 条")
-                    LabeledContent("累计语音时长", value: formatDuration(totals.totalAudioSeconds))
-                    LabeledContent("累计消耗 Token", value: "\(totals.totalTokens) tok")
+                    LabeledContent(VoketL10n.tr("history.total_count"), value: VoketL10n.tr("history.count_value", totals.recordCount))
+                    LabeledContent(VoketL10n.tr("history.total_audio"), value: formatDuration(totals.totalAudioSeconds))
+                    LabeledContent(VoketL10n.tr("history.total_tokens"), value: "\(totals.totalTokens) tok")
                     LabeledContent(
-                        "预估累计费用",
+                        VoketL10n.tr("history.estimated_cost"),
                         value: totals.totalCost.formatted(
-                            zeroLabel: totals.successCount > 0 ? "免费" : "¥0.00"
+                            zeroLabel: totals.successCount > 0 ? VoketL10n.tr("history.cost_free") : VoketL10n.tr("history.cost_zero")
                         )
                     )
                     if let benchmark {
                         LabeledContent(
-                            "松手上屏延迟 (P50 / P90)",
+                            VoketL10n.tr("history.latency_p50_p90"),
                             value: String(
                                 format: "%.2fs / %.2fs",
                                 Double(benchmark.p50PostStopMs) / 1000.0,
@@ -32,20 +32,20 @@ struct HistoryDetailView: View {
                             )
                         )
                         if let micP50 = benchmark.p50MicStartupMs {
-                            LabeledContent("起麦就绪中位数 (P50)", value: "\(micP50) ms")
+                            LabeledContent(VoketL10n.tr("history.mic_p50"), value: "\(micP50) ms")
                         }
                         if let peakMB = benchmark.peakMemoryMB {
-                            LabeledContent("键盘进程峰值内存", value: String(format: "%.1f MB", peakMB))
+                            LabeledContent(VoketL10n.tr("history.peak_memory"), value: String(format: "%.1f MB", peakMB))
                         }
                     }
                 } footer: {
-                    Text("费用按各服务商官方标准刊例价估算（失败记录不计费）；延迟与物理内存水位取自最近 \(history.count) 条真机记录。")
+                    Text(VoketL10n.tr("history.summary_footer", history.count))
                 }
             }
 
-            Section("明细") {
+            Section(VoketL10n.tr("history.section_entries")) {
                 if history.isEmpty {
-                    Text("暂无记录")
+                    Text(VoketL10n.tr("history.empty"))
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(history) { item in
@@ -73,7 +73,7 @@ struct HistoryDetailView: View {
                                     .font(.subheadline)
                                     .textSelection(.enabled)
                                 if !item.rawTranscript.isEmpty && item.rawTranscript != item.finalText {
-                                    Text("原句：\(item.rawTranscript)")
+                                    Text(VoketL10n.tr("history.raw_prefix", item.rawTranscript))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -82,7 +82,7 @@ struct HistoryDetailView: View {
                         .padding(.vertical, 2)
                         .contextMenu {
                             if !item.finalText.isEmpty {
-                                Button("复制结果") {
+                                Button(VoketL10n.tr("history.copy_result")) {
                                     UIPasteboard.general.string = item.finalText
                                 }
                             }
@@ -93,27 +93,27 @@ struct HistoryDetailView: View {
 
             if !history.isEmpty || totals.recordCount > 0 {
                 Section {
-                    Button("清空历史记录", role: .destructive) {
+                    Button(VoketL10n.tr("history.clear_button"), role: .destructive) {
                         showClearConfirm = true
                     }
                 }
             }
         }
-        .navigationTitle("历史与用量")
-        .confirmationDialog("清空所有历史记录与累计用量？", isPresented: $showClearConfirm, titleVisibility: .visible) {
-            Button("清空历史记录", role: .destructive) {
+        .navigationTitle(VoketL10n.tr("history.nav_title"))
+        .confirmationDialog(VoketL10n.tr("history.clear_confirm_title"), isPresented: $showClearConfirm, titleVisibility: .visible) {
+            Button(VoketL10n.tr("history.clear_button"), role: .destructive) {
                 historyStore.clear()
                 history = []
                 totals = .zero
             }
-            Button("取消", role: .cancel) {}
+            Button(VoketL10n.tr("history.cancel"), role: .cancel) {}
         }
         .onAppear {
             refreshData()
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("刷新") {
+                Button(VoketL10n.tr("history.refresh")) {
                     refreshData()
                 }
             }
@@ -127,15 +127,15 @@ struct HistoryDetailView: View {
 
     private func formatDuration(_ seconds: Double) -> String {
         if seconds < 60 {
-            return String(format: "%.1f 秒", seconds)
+            return VoketL10n.tr("history.duration_seconds", seconds)
         }
         let mins = Int(seconds) / 60
         let rem = seconds - Double(mins * 60)
-        return String(format: "%d 分 %.0f 秒", mins, rem)
+        return VoketL10n.tr("history.duration_minutes_seconds", mins, rem)
     }
 
     private func formatMetrics(_ entry: DictationHistoryEntry) -> String {
-        let audio = String(format: "%.1fs语音", entry.audioSeconds)
+        let audio = VoketL10n.tr("history.entry_audio", entry.audioSeconds)
         let effectiveMs = entry.postStopMs ?? entry.totalMs
         let total = String(format: "%.2fs", Double(effectiveMs) / 1000.0)
         if entry.cleanupMs > 0 {
@@ -154,19 +154,19 @@ struct HistoryDetailView: View {
             let output = entry.outputTokens ?? 0
             let thought = entry.thoughtTokens ?? 0
             if thought > 0 {
-                segments.append("\(total) tok（入 \(input) · 思 \(thought) · 出 \(output)）")
+                segments.append(VoketL10n.tr("history.entry_tokens_thought", total, input, thought, output))
             } else {
-                segments.append("\(total) tok（入 \(input) · 出 \(output)）")
+                segments.append(VoketL10n.tr("history.entry_tokens", total, input, output))
             }
         }
         let cost = entry.resolvedCost
-        segments.append(cost.formatted(zeroLabel: "免费", prefix: "≈ "))
+        segments.append(cost.formatted(zeroLabel: VoketL10n.tr("history.cost_free"), prefix: "≈ "))
 
         if let micMs = entry.micStartupMs {
-            segments.append("起麦 \(micMs)ms")
+            segments.append(VoketL10n.tr("history.entry_mic", micMs))
         }
         if let firstMs = entry.firstPartialMs {
-            segments.append("首字 \(firstMs)ms")
+            segments.append(VoketL10n.tr("history.entry_first_partial", firstMs))
         }
         if let memMB = entry.residentMemoryMB {
             segments.append(String(format: "%.1fMB", memMB))
