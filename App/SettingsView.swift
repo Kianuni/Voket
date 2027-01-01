@@ -603,12 +603,35 @@ struct SettingsView: View {
                 .padding(12)
                 .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-            Text("提示：选中已输入的文字再点麦克风说话，可直接触发「开口改字」。")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 7) {
+                gestureTipRow(icon: "waveform", title: "按住说话", detail: "左滑取消 · 上滑锁定 · 搜索/发送框右滑直发")
+                gestureTipRow(icon: "arrow.uturn.backward", title: "长按撤销", detail: "免选区改写或翻译上句（选中文字也可开口改）")
+                gestureTipRow(icon: "arrow.left.and.right", title: "滑移光标", detail: "按住空格或在顶栏空白处左右滑")
+                gestureTipRow(icon: "delete.left", title: "长按退格", detail: "持续连删，按满 1 秒清空前文（点撤销可恢复）")
+            }
+            .padding(.top, 2)
         }
         .padding(16)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func gestureTipRow(icon: String, title: String, detail: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 15, alignment: .center)
+
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .fixedSize()
+
+            Text(detail)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     // MARK: - 5. Secondary Tools
