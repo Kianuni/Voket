@@ -123,13 +123,13 @@ public struct CloudDictationClient: Sendable {
         vocabulary: [String],
         languageHint: String,
         smartMode: Bool = true,
+        sourceText: String? = nil,
         timeoutSeconds: Double
     ) async throws -> CloudTextResponse {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { throw CloudDictationError.missingAPIKey(provider.shortName(forBaseURL: baseURL)) }
-        let modelName = model.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let effectiveModel = provider == .dashscope ? Self.migratedDashScopeModel(modelName) : modelName
+        let effectiveModel = Self.migratedModel(for: provider, baseURL: baseURL, model: model)
+        let useStreamingSSE = (provider == .dashscope && Self.requiresStreamingChatAudio(effectiveModel))
         let request: URLRequest
         switch provider {
         case .gemini:
@@ -143,6 +143,7 @@ public struct CloudDictationClient: Sendable {
                     smartMode: smartMode,
                     vocabulary: vocabulary,
                     languageHint: languageHint,
+                    sourceText: sourceText,
                     timeoutSeconds: timeoutSeconds
                 )
             } else {
@@ -177,6 +178,7 @@ public struct CloudDictationClient: Sendable {
                     apiKey: key,
                     systemPrompt: systemPrompt,
                     useDataURI: true,
+                    streamSSE: useStreamingSSE,
                     timeoutSeconds: timeoutSeconds
                 )
             }
@@ -189,11 +191,16 @@ public struct CloudDictationClient: Sendable {
                 apiKey: key,
                 systemPrompt: systemPrompt,
                 useDataURI: false,
+                streamSSE: false,
                 timeoutSeconds: timeoutSeconds
             )
         }
 
         let responseData = try await perform(request, modelLabel: effectiveModel)
+        if useStreamingSSE {
+            let parsed = try Self.parseOpenAIChatSSEResponse(responseData)
+            return CloudTextResponse(text: Self.cleanSenseVoiceTags(parsed.text), usage: parsed.usage)
+        }
         let text = Self.cleanSenseVoiceTags(
             try Self.parseText(from: responseData, provider: provider, isDashScopeNativeASR: provider == .dashscope && Self.isDashScopeDedicatedASRModel(effectiveModel))
         )
@@ -300,7 +307,8 @@ public struct CloudDictationClient: Sendable {
         guard !key.isEmpty else { throw CloudDictationError.missingAPIKey(provider.displayName) }
         let modelName = model.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let effectiveModel = provider == .dashscope ? Self.migratedDashScopeModel(modelName) : modelName
+        let effectiveModel = Self.migratedModel(for: provider, baseURL: baseURL, model: modelName)
+        let useStreamingSSE = (provider == .dashscope && Self.requiresStreamingChatAudio(effectiveModel))
 
         let request: URLRequest
         switch provider {
@@ -322,6 +330,7 @@ public struct CloudDictationClient: Sendable {
                 apiKey: key,
                 systemPrompt: systemPrompt,
                 disableThinking: Self.isDashScopeThinkingCapableModel(effectiveModel),
+                streamSSE: useStreamingSSE,
                 timeoutSeconds: timeoutSeconds
             )
 
@@ -337,6 +346,9 @@ public struct CloudDictationClient: Sendable {
         }
 
         let responseData = try await perform(request, modelLabel: effectiveModel)
+        if useStreamingSSE {
+            return try Self.parseOpenAIChatSSEResponse(responseData)
+        }
         let text = try Self.parseText(from: responseData, provider: provider, isDashScopeNativeASR: false)
         return CloudTextResponse(text: text, usage: Self.parseTokenUsage(from: responseData))
     }
@@ -384,8 +396,10 @@ public struct CloudDictationClient: Sendable {
         } else {
             let silentPCM = Data(count: WAVEncoder.sampleRate) // 0.5s Int16 silence
             let payload = WAVEncoder.encodeCompactUploadPayload(pcmData: silentPCM)
+            let wavData = payload.fileExtension == "wav" ? payload.data : WAVEncoder.encodeWAV(pcmData: silentPCM)
             _ = try await transcribeAudio(
                 audio: payload,
+                wavFallback: wavData,
                 provider: settings.asrProvider,
                 baseURL: settings.asrBaseURL,
                 model: settings.asrModel,
@@ -416,6 +430,31 @@ public struct CloudDictationClient: Sendable {
         model.lowercased().contains("transcribe")
     }
 
+    /// Maps retired/restricted legacy aliases across providers to active production replacements.
+    static func migratedModel(for provider: CloudProviderKind, baseURL: String, model: String) -> String {
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        switch provider {
+        case .dashscope:
+            return migratedDashScopeModel(trimmed)
+        case .gemini:
+            if lower == "gemini-3.5-transcribe-live" {
+                return "gemini-transcribe-live-1"
+            }
+            return trimmed
+        case .openAICompatible:
+            let host = baseURL.lowercased()
+            if host.contains("groq.com")
+                && (lower == "llama-3.3-70b-versatile" || lower == "llama-3.1-8b-instant") {
+                return "openai/gpt-oss-20b"
+            }
+            if lower == "gpt-4o-mini-audio-preview" || lower == "gpt-4o-audio-preview" {
+                return "gpt-audio-1.5"
+            }
+            return trimmed
+        }
+    }
+
     /// Maps retired DashScope legacy aliases (`qwen-turbo`, `qwen-omni-turbo`) to active fast replacements.
     static func migratedDashScopeModel(_ model: String) -> String {
         let lower = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -427,6 +466,11 @@ public struct CloudDictationClient: Sendable {
         default:
             return model.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+    }
+
+    /// DashScope Qwen-Omni family (`qwen3-omni-flash`, `qwen3.5-omni-flash`, etc.) requires `stream: true` on OpenAI-compatible chat completions.
+    static func requiresStreamingChatAudio(_ model: String) -> Bool {
+        model.lowercased().contains("omni")
     }
 
     static func isDashScopeThinkingCapableModel(_ model: String) -> Bool {
@@ -549,6 +593,7 @@ public struct CloudDictationClient: Sendable {
         smartMode: Bool,
         vocabulary: [String],
         languageHint: String,
+        sourceText: String? = nil,
         timeoutSeconds: Double
     ) throws -> URLRequest {
         // Dedicated Gemini speech-to-text models (gemini-transcribe-1) require v1beta Interactions API.
@@ -558,8 +603,21 @@ public struct CloudDictationClient: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
 
+        let trimmedSource = sourceText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let modeValue: Any
+        if !trimmedSource.isEmpty {
+            modeValue = [
+                "type": "smart",
+                "source_text": trimmedSource,
+            ]
+        } else if smartMode {
+            modeValue = "smart"
+        } else {
+            modeValue = ["type": "verbatim"]
+        }
+
         var transcriptionConfig: [String: Any] = [
-            "mode": smartMode ? "smart" : ["type": "verbatim"],
+            "mode": modeValue,
         ]
         if !vocabulary.isEmpty {
             transcriptionConfig["custom_vocabulary"] = Array(vocabulary.prefix(1000))
@@ -569,6 +627,9 @@ public struct CloudDictationClient: Sendable {
             transcriptionConfig["language_codes"] = [bcp47]
         }
 
+        // `gemini-transcribe-1` explicitly lists `audio/m4a` rather than `audio/mp4`
+        let normalizedMime = (mimeType.lowercased() == "audio/mp4") ? "audio/m4a" : mimeType
+
         let payload: [String: Any] = [
             "model": model,
             "store": false,
@@ -576,7 +637,7 @@ public struct CloudDictationClient: Sendable {
                 [
                     "type": "audio",
                     "data": audioData.base64EncodedString(),
-                    "mime_type": mimeType,
+                    "mime_type": normalizedMime,
                 ],
             ],
             "generation_config": [
@@ -743,6 +804,7 @@ public struct CloudDictationClient: Sendable {
         apiKey: String,
         systemPrompt: String,
         useDataURI: Bool,
+        streamSSE: Bool = false,
         timeoutSeconds: Double
     ) throws -> URLRequest {
         let base = normalizedBaseURL(baseURL, fallback: CloudProviderKind.openAICompatible.defaultBaseURL)
@@ -755,6 +817,9 @@ public struct CloudDictationClient: Sendable {
         request.httpMethod = "POST"
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if streamSSE {
+            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        }
 
         let b64 = wavData.base64EncodedString()
         let audioPayload: [String: Any] = [
@@ -762,7 +827,7 @@ public struct CloudDictationClient: Sendable {
             "format": "wav",
         ]
 
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "model": model,
             "temperature": 0.1,
             "messages": [
@@ -785,6 +850,11 @@ public struct CloudDictationClient: Sendable {
                 ],
             ],
         ]
+        if streamSSE {
+            payload["stream"] = true
+            payload["stream_options"] = ["include_usage": true]
+            payload["modalities"] = ["text"]
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
         return request
     }
@@ -796,6 +866,7 @@ public struct CloudDictationClient: Sendable {
         apiKey: String,
         systemPrompt: String,
         disableThinking: Bool = false,
+        streamSSE: Bool = false,
         timeoutSeconds: Double
     ) throws -> URLRequest {
         let base = normalizedBaseURL(baseURL, fallback: CloudProviderKind.openAICompatible.defaultBaseURL)
@@ -808,6 +879,9 @@ public struct CloudDictationClient: Sendable {
         request.httpMethod = "POST"
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if streamSSE {
+            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        }
 
         var payload: [String: Any] = [
             "model": model,
@@ -819,6 +893,11 @@ public struct CloudDictationClient: Sendable {
         ]
         if disableThinking {
             payload["enable_thinking"] = false
+        }
+        if streamSSE {
+            payload["stream"] = true
+            payload["stream_options"] = ["include_usage": true]
+            payload["modalities"] = ["text"]
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
         return request
@@ -943,6 +1022,60 @@ public struct CloudDictationClient: Sendable {
             return texts.joined().trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return ""
+    }
+
+    /// Parses Server-Sent Events (`text/event-stream`) returned by OpenAI-compatible streaming models such as DashScope `qwen3-omni-flash`.
+    static func parseOpenAIChatSSEResponse(_ data: Data) throws -> CloudTextResponse {
+        guard let raw = String(data: data, encoding: .utf8) else {
+            throw CloudDictationError.emptyResponse
+        }
+        let trimmedRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedRaw.hasPrefix("{") {
+            let text = try parseOpenAIChatResponse(data)
+            return CloudTextResponse(text: text, usage: parseTokenUsage(from: data))
+        }
+
+        var parts: [String] = []
+        var usage: TokenUsage?
+        var sawAnyChunk = false
+
+        for line in raw.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.hasPrefix("data:") else { continue }
+            let payloadStr = trimmed.dropFirst("data:".count).trimmingCharacters(in: .whitespaces)
+            guard !payloadStr.isEmpty, payloadStr != "[DONE]" else { continue }
+            guard let chunkData = payloadStr.data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: chunkData) as? [String: Any]
+            else { continue }
+
+            sawAnyChunk = true
+            if let chunkUsage = parseTokenUsage(from: chunkData) {
+                usage = chunkUsage
+            }
+            if let choices = json["choices"] as? [[String: Any]],
+               let first = choices.first {
+                if let delta = first["delta"] as? [String: Any] {
+                    if let content = delta["content"] as? String {
+                        parts.append(content)
+                    } else if let contentArr = delta["content"] as? [[String: Any]] {
+                        for item in contentArr {
+                            if let t = item["text"] as? String { parts.append(t) }
+                        }
+                    }
+                } else if let message = first["message"] as? [String: Any],
+                          let content = message["content"] as? String {
+                    parts.append(content)
+                }
+            }
+        }
+
+        guard sawAnyChunk else {
+            throw CloudDictationError.emptyResponse
+        }
+        return CloudTextResponse(
+            text: parts.joined().trimmingCharacters(in: .whitespacesAndNewlines),
+            usage: usage
+        )
     }
 
     static func parseTokenUsage(from data: Data) -> TokenUsage? {

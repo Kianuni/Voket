@@ -462,6 +462,102 @@ final class VoketTests: XCTestCase {
         XCTAssertEqual(decoded.cleanupModel, "qwen-flash")
     }
 
+    func testMultiProviderMigrationsOmniSSEAndGeminiTranscribeSourceText() async throws {
+        // 1. Gemini `gemini-transcribe-1` normalizes `audio/mp4` -> `audio/m4a` and embeds `mode.source_text`
+        let transcribeEditReq = try CloudDictationClient.makeGeminiTranscribeRequest(
+            audioData: Data([0x01, 0x02]),
+            mimeType: "audio/mp4",
+            baseURL: "https://generativelanguage.googleapis.com",
+            model: "gemini-transcribe-1",
+            apiKey: "test-key",
+            smartMode: true,
+            vocabulary: ["Voket"],
+            languageHint: "zh",
+            sourceText: "明天下午2点",
+            timeoutSeconds: 20
+        )
+        let trBody = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(transcribeEditReq.httpBody)) as? [String: Any])
+        let trInputs = try XCTUnwrap(trBody["input"] as? [[String: Any]])
+        XCTAssertEqual(trInputs.first?["mime_type"] as? String, "audio/m4a")
+        let trGen = try XCTUnwrap(trBody["generation_config"] as? [String: Any])
+        let trCfg = try XCTUnwrap(trGen["transcription_config"] as? [String: Any])
+        let trMode = try XCTUnwrap(trCfg["mode"] as? [String: Any])
+        XCTAssertEqual(trMode["type"] as? String, "smart")
+        XCTAssertEqual(trMode["source_text"] as? String, "明天下午2点")
+
+        // 2. Groq / OpenAI / Gemini legacy model migrations
+        XCTAssertEqual(
+            CloudDictationClient.migratedModel(for: .openAICompatible, baseURL: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile"),
+            "openai/gpt-oss-20b"
+        )
+        XCTAssertEqual(
+            CloudDictationClient.migratedModel(for: .openAICompatible, baseURL: "https://api.openai.com/v1", model: "gpt-4o-mini-audio-preview"),
+            "gpt-audio-1.5"
+        )
+        XCTAssertEqual(
+            CloudDictationClient.migratedModel(for: .gemini, baseURL: "https://generativelanguage.googleapis.com", model: "gemini-3.5-transcribe-live"),
+            "gemini-transcribe-live-1"
+        )
+
+        // 3. DashScope `qwen3-omni-flash` sends `stream: true` and parses SSE chunks + usage
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockCloudURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let client = CloudDictationClient(session: session)
+
+        var sawOmniStream = false
+        MockCloudURLProtocol.handler = { request in
+            let bodyData: Data = {
+                if let direct = request.httpBody { return direct }
+                guard let stream = request.httpBodyStream else { return Data() }
+                stream.open()
+                defer { stream.close() }
+                var collected = Data()
+                var buffer = [UInt8](repeating: 0, count: 8192)
+                while stream.hasBytesAvailable {
+                    let count = stream.read(&buffer, maxLength: buffer.count)
+                    if count <= 0 { break }
+                    collected.append(buffer, count: count)
+                }
+                return collected
+            }()
+            let bodyStr = String(decoding: bodyData, as: UTF8.self)
+            if bodyStr.contains("\"stream\":true") && bodyStr.contains("\"qwen3-omni-flash\"") {
+                sawOmniStream = true
+            }
+            let sse = """
+            data: {"choices":[{"delta":{"reasoning_content":"忽略思考"},"index":0}]}
+
+            data: {"choices":[{"delta":{"content":"后天下午"},"index":0}]}
+
+            data: {"choices":[{"delta":{"content":"两点见。"},"index":0}]}
+
+            data: {"choices":[],"usage":{"prompt_tokens":95,"completion_tokens":8,"total_tokens":103}}
+
+            data: [DONE]
+
+            """.data(using: .utf8)!
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, sse)
+        }
+
+        let wav = WAVEncoder.encodeWAV(pcmData: Data(count: 640))
+        let res = try await client.directAudioToText(
+            audio: EncodedAudioPayload(data: wav, mimeType: "audio/wav", fileExtension: "wav", openAIInputAudioFormat: "wav"),
+            wavFallback: wav,
+            provider: .dashscope,
+            baseURL: "https://dashscope.aliyuncs.com",
+            model: "qwen3-omni-flash",
+            apiKey: "sk-mock",
+            systemPrompt: "整理口述",
+            vocabulary: [],
+            languageHint: "zh",
+            timeoutSeconds: 20
+        )
+        XCTAssertTrue(sawOmniStream)
+        XCTAssertEqual(res.text, "后天下午两点见。")
+        XCTAssertEqual(res.usage?.totalTokens, 103)
+    }
+
     // MARK: - Gemini Live Transcribe 1 WebSocket Wire Protocol & Speak-to-Edit `sourceText`
 
     func testGeminiLiveWebSocketWireFramesAndSourceText() throws {

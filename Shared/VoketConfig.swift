@@ -122,7 +122,7 @@ public enum ProviderPreset: String, CaseIterable, Identifiable, Sendable {
         case .geminiTwoStage: "专用语音转写 + 热词偏置，再交由 Helium 整理"
         case .dashscopeBeijing: "国内直连，qwen-audio-4-asr + qwen-flash 整理"
         case .dashscopeSingapore: "国际区端点，qwen-audio-4-asr + qwen-flash 整理"
-        case .groqFast: "开源 Whisper Large V3 Turbo 秒级转写 + Llama 3.3 整理"
+        case .groqFast: "开源 Whisper Large V3 Turbo 秒级转写 + GPT-OSS 20B 整理"
         case .openAI: "gpt-4o-mini-transcribe + gpt-4o-mini"
         case .customOpenAI: "支持 Mistral Voxtral、豆包、OneAPI 等任意兼容端点"
         }
@@ -277,22 +277,10 @@ public struct VoketSettings: Codable, Equatable, Sendable {
         cleanupProvider = try c.decodeIfPresent(CloudProviderKind.self, forKey: .cleanupProvider) ?? fallback.cleanupProvider
         cleanupBaseURL = try c.decodeIfPresent(String.self, forKey: .cleanupBaseURL) ?? fallback.cleanupBaseURL
         let decodedCleanupModel = try c.decodeIfPresent(String.self, forKey: .cleanupModel) ?? fallback.cleanupModel
-        if asrProvider == .dashscope && decodedAsrModel.lowercased() == "qwen-omni-turbo" {
-            asrModel = "qwen3-omni-flash"
-        } else {
-            asrModel = decodedAsrModel
-        }
+        asrModel = CloudDictationClient.migratedModel(for: asrProvider, baseURL: asrBaseURL, model: decodedAsrModel)
         let effectiveCleanupProv = shareProviderForCleanup ? asrProvider : cleanupProvider
-        if effectiveCleanupProv == .dashscope {
-            let lowerCleanup = decodedCleanupModel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if lowerCleanup == "qwen-turbo" || lowerCleanup == "qwen-turbo-latest" {
-                cleanupModel = "qwen-flash"
-            } else {
-                cleanupModel = decodedCleanupModel
-            }
-        } else {
-            cleanupModel = decodedCleanupModel
-        }
+        let effectiveCleanupBase = shareProviderForCleanup ? asrBaseURL : cleanupBaseURL
+        cleanupModel = CloudDictationClient.migratedModel(for: effectiveCleanupProv, baseURL: effectiveCleanupBase, model: decodedCleanupModel)
         let decodedPrompt = try c.decodeIfPresent(String.self, forKey: .cleanupPrompt) ?? Self.defaultCleanupPrompt
         cleanupPrompt = (decodedPrompt == Self.legacyDefaultCleanupPrompt) ? Self.defaultCleanupPrompt : decodedPrompt
         customVocabularyText = try c.decodeIfPresent(String.self, forKey: .customVocabularyText) ?? ""
@@ -412,7 +400,7 @@ public struct VoketSettings: Codable, Equatable, Sendable {
             shareProviderForCleanup = true
             cleanupProvider = .openAICompatible
             cleanupBaseURL = "https://api.groq.com/openai/v1"
-            cleanupModel = "llama-3.3-70b-versatile"
+            cleanupModel = "openai/gpt-oss-20b"
 
         case .openAI:
             pipelineMode = .twoStage

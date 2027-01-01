@@ -101,7 +101,7 @@ public struct CloudDictationPipeline: Sendable {
                 } else {
                     let fallbackModel: String
                     if settings.asrProvider == .gemini {
-                        fallbackModel = editTarget.isEmpty ? "gemini-transcribe-1" : "gemini-3.5-flash-lite"
+                        fallbackModel = "gemini-transcribe-1"
                     } else {
                         fallbackModel = settings.asrModel
                     }
@@ -116,6 +116,7 @@ public struct CloudDictationPipeline: Sendable {
                         vocabulary: vocabulary,
                         languageHint: settings.languageHint,
                         smartMode: settings.enableLiveSmartMode,
+                        sourceText: editTarget.isEmpty ? nil : editTarget,
                         timeoutSeconds: settings.timeoutSeconds
                     )
                     asrMs = Self.elapsedMs(since: stageStart)
@@ -138,13 +139,30 @@ public struct CloudDictationPipeline: Sendable {
                     vocabulary: vocabulary,
                     languageHint: settings.languageHint,
                     smartMode: settings.enableLiveSmartMode,
+                    sourceText: editTarget.isEmpty ? nil : editTarget,
                     timeoutSeconds: settings.timeoutSeconds
                 )
                 asrMs = Self.elapsedMs(since: stageStart)
-                cleanupMs = 0
-                rawText = response.text
-                finalText = Self.postProcessOutput(response.text)
-                usage = response.usage
+                rawText = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !editTarget.isEmpty,
+                   !rawText.isEmpty,
+                   settings.asrProvider == .dashscope,
+                   CloudDictationClient.isDashScopeDedicatedASRModel(settings.asrModel) {
+                    let cleanupStart = ContinuousClock.now
+                    let edited = try await applySpeakToEdit(
+                        commandText: rawText,
+                        selectedText: editTarget,
+                        settings: settings,
+                        keys: keys
+                    )
+                    cleanupMs = Self.elapsedMs(since: cleanupStart)
+                    finalText = Self.postProcessOutput(edited.text.isEmpty ? rawText : edited.text)
+                    usage = TokenUsage.combine(response.usage, edited.usage)
+                } else {
+                    cleanupMs = 0
+                    finalText = Self.postProcessOutput(rawText)
+                    usage = response.usage
+                }
 
             case .twoStage:
                 let asrStart = ContinuousClock.now
@@ -163,10 +181,13 @@ public struct CloudDictationPipeline: Sendable {
                 rawText = asrResponse.text.trimmingCharacters(in: .whitespacesAndNewlines)
 
                 let trimmedCleanupModel = settings.cleanupModel.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedCleanupModel = trimmedCleanupModel.isEmpty && !editTarget.isEmpty
+                    ? Self.defaultCleanupModel(for: settings.effectiveCleanupProvider, baseURL: settings.effectiveCleanupBaseURL)
+                    : trimmedCleanupModel
                 let bypassShortReply = editTarget.isEmpty
                     && Self.shouldBypassTwoStageCleanup(rawText: rawText, mappings: parsedVocab.mappings)
                 let mustRunLLM = !editTarget.isEmpty || (settings.enableCleanupInTwoStage && !bypassShortReply)
-                if mustRunLLM, !trimmedCleanupModel.isEmpty, !rawText.isEmpty {
+                if mustRunLLM, !resolvedCleanupModel.isEmpty, !rawText.isEmpty {
                     let cleanupStart = ContinuousClock.now
                     let userInput = editTarget.isEmpty
                         ? Self.wrapTranscriptForPolish(rawText)
@@ -175,7 +196,7 @@ public struct CloudDictationPipeline: Sendable {
                         transcript: userInput,
                         provider: settings.effectiveCleanupProvider,
                         baseURL: settings.effectiveCleanupBaseURL,
-                        model: trimmedCleanupModel,
+                        model: resolvedCleanupModel,
                         apiKey: keys.cleanupKey,
                         systemPrompt: composedPrompt,
                         timeoutSeconds: settings.timeoutSeconds
@@ -249,13 +270,9 @@ public struct CloudDictationPipeline: Sendable {
         let rawModel = settings.cleanupModel.trimmingCharacters(in: .whitespacesAndNewlines)
         let model: String
         if !rawModel.isEmpty {
-            model = cleanupProvider == .dashscope ? CloudDictationClient.migratedDashScopeModel(rawModel) : rawModel
+            model = CloudDictationClient.migratedModel(for: cleanupProvider, baseURL: cleanupBaseURL, model: rawModel)
         } else {
-            switch cleanupProvider {
-            case .dashscope: model = "qwen-flash"
-            case .gemini: model = "gemini-3.5-flash-lite"
-            case .openAICompatible: model = "gpt-4o-mini"
-            }
+            model = Self.defaultCleanupModel(for: cleanupProvider, baseURL: cleanupBaseURL)
         }
 
         let prompt = Self.makeSpeakToEditSystemPrompt(
@@ -273,6 +290,21 @@ public struct CloudDictationPipeline: Sendable {
             timeoutSeconds: settings.timeoutSeconds
         )
         return CloudTextResponse(text: Self.postProcessOutput(response.text), usage: response.usage)
+    }
+
+    static func defaultCleanupModel(for provider: CloudProviderKind, baseURL: String) -> String {
+        switch provider {
+        case .dashscope:
+            return "qwen-flash"
+        case .gemini:
+            return "gemini-3.5-flash-lite"
+        case .openAICompatible:
+            let host = baseURL.lowercased()
+            if host.contains("groq.com") { return "openai/gpt-oss-20b" }
+            if host.contains("siliconflow") { return "Qwen/Qwen2.5-7B-Instruct" }
+            if host.contains("mistral.ai") { return "ministral-8b-latest" }
+            return "gpt-4o-mini"
+        }
     }
 
     /// Short acknowledgments (< 4 letters/digits/ideographs, e.g. "好的", "收到", "OK") skip Stage 2 LLM

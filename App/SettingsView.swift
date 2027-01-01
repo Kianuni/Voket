@@ -941,8 +941,8 @@ struct SettingsView: View {
             settings.cleanupModel = "Qwen/Qwen2.5-7B-Instruct"
         case .otherCompatible:
             if newMode == .directMultimodal {
-                settings.asrModel = "gpt-4o-mini-audio-preview"
-            } else if settings.asrModel.contains("audio-preview") {
+                settings.asrModel = "gpt-audio-1.5"
+            } else if settings.asrModel.contains("audio-preview") || settings.asrModel.hasPrefix("gpt-audio") {
                 settings.asrModel = "gpt-4o-mini-transcribe"
             }
         }
@@ -960,7 +960,7 @@ struct SettingsView: View {
         switch provider {
         case .gemini:
             switch mode {
-            case .realtimeStreaming: return ["gemini-transcribe-live-1", "gemini-3.5-transcribe-live"]
+            case .realtimeStreaming: return ["gemini-transcribe-live-1"]
             case .directMultimodal: return ["gemini-3.5-flash-lite", "gemini-helium", "gemini-transcribe-1"]
             case .twoStage: return ["gemini-transcribe-1", "gemini-3.5-flash-lite"]
             }
@@ -972,7 +972,7 @@ struct SettingsView: View {
             }
         case .openAICompatible:
             if mode == .directMultimodal {
-                return ["gpt-4o-mini-audio-preview", "gpt-4o-audio-preview"]
+                return ["gpt-audio-1.5"]
             }
             let lower = baseURL.lowercased()
             if lower.contains("siliconflow") {
@@ -1003,7 +1003,7 @@ struct SettingsView: View {
                 return ["Qwen/Qwen2.5-7B-Instruct", "Qwen/Qwen2.5-32B-Instruct"]
             }
             if lower.contains("groq.com") {
-                return ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+                return ["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"]
             }
             if lower.contains("mistral.ai") {
                 return ["ministral-8b-latest", "mistral-small-latest"]
@@ -1011,7 +1011,7 @@ struct SettingsView: View {
             if lower.contains("openai.com") {
                 return ["gpt-4o-mini"]
             }
-            return ["Qwen/Qwen2.5-7B-Instruct", "llama-3.3-70b-versatile", "gpt-4o-mini"]
+            return ["Qwen/Qwen2.5-7B-Instruct", "openai/gpt-oss-20b", "gpt-4o-mini"]
         }
     }
 

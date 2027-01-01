@@ -28,7 +28,7 @@ Voket 是一个面向开发者自编译使用的开源 BYOK（自带 API Key）i
 | Google Gemini | 实时流式、两段式、单次直出 | `gemini-transcribe-live-1`、`gemini-transcribe-1`、`gemini-3.5-flash-lite` |
 | 阿里云百炼 (DashScope) | 实时流式、两段式、单次直出 | `qwen-audio-4-asr-streaming`、`qwen3-asr-flash-realtime`、`qwen-audio-4-asr`、`qwen-flash` |
 | 硅基流动 (SiliconFlow) | 两段式 | `FunAudioLLM/SenseVoiceSmall` + `Qwen/Qwen2.5-7B-Instruct` |
-| Groq / Mistral / OpenAI / 兼容接口 | 两段式、单次直出（OpenAI） | `whisper-large-v3-turbo`、`voxtral-mini-latest`、`gpt-4o-mini-transcribe` |
+| Groq / Mistral / OpenAI / 兼容接口 | 两段式、单次直出（OpenAI） | `whisper-large-v3-turbo` + `openai/gpt-oss-20b`、`voxtral-mini-latest`、`gpt-4o-mini-transcribe` |
 
 ## 使用限制与前置条件
 

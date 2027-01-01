@@ -28,7 +28,7 @@ It records speech directly inside the iOS keyboard extension without jumping to 
 | Google Gemini | Real-Time Streaming, Two-Stage, Direct | `gemini-transcribe-live-1`, `gemini-transcribe-1`, `gemini-3.5-flash-lite` |
 | Alibaba Cloud Bailian (DashScope) | Real-Time Streaming, Two-Stage, Direct | `qwen-audio-4-asr-streaming`, `qwen3-asr-flash-realtime`, `qwen-audio-4-asr`, `qwen-flash` |
 | SiliconFlow | Two-Stage | `FunAudioLLM/SenseVoiceSmall` + `Qwen/Qwen2.5-7B-Instruct` |
-| Groq / Mistral / OpenAI / Compatible | Two-Stage, Direct (OpenAI) | `whisper-large-v3-turbo`, `voxtral-mini-latest`, `gpt-4o-mini-transcribe` |
+| Groq / Mistral / OpenAI / Compatible | Two-Stage, Direct (OpenAI) | `whisper-large-v3-turbo` + `openai/gpt-oss-20b`, `voxtral-mini-latest`, `gpt-4o-mini-transcribe` |
 
 ## Limitations & Requirements
 
