@@ -120,8 +120,8 @@ public enum ProviderPreset: String, CaseIterable, Identifiable, Sendable {
         case .siliconFlowSenseVoice: "阿里开源非自回归 SenseVoice（10s 推理 ~70ms）+ Qwen 整理"
         case .geminiDirect: "M4A 9倍压缩上传 + 连接预热，一次请求直出整理稿"
         case .geminiTwoStage: "专用语音转写 + 热词偏置，再交由 Helium 整理"
-        case .dashscopeBeijing: "国内直连，qwen-audio-4-asr + qwen-turbo 整理"
-        case .dashscopeSingapore: "国际区端点，qwen-audio-4-asr + qwen-turbo 整理"
+        case .dashscopeBeijing: "国内直连，qwen-audio-4-asr + qwen-flash 整理"
+        case .dashscopeSingapore: "国际区端点，qwen-audio-4-asr + qwen-flash 整理"
         case .groqFast: "开源 Whisper Large V3 Turbo 秒级转写 + Llama 3.3 整理"
         case .openAI: "gpt-4o-mini-transcribe + gpt-4o-mini"
         case .customOpenAI: "支持 Mistral Voxtral、豆包、OneAPI 等任意兼容端点"
@@ -269,14 +269,30 @@ public struct VoketSettings: Codable, Equatable, Sendable {
         pipelineMode = try c.decodeIfPresent(PipelineMode.self, forKey: .pipelineMode) ?? fallback.pipelineMode
         asrProvider = try c.decodeIfPresent(CloudProviderKind.self, forKey: .asrProvider) ?? fallback.asrProvider
         asrBaseURL = try c.decodeIfPresent(String.self, forKey: .asrBaseURL) ?? fallback.asrBaseURL
-        asrModel = try c.decodeIfPresent(String.self, forKey: .asrModel) ?? fallback.asrModel
+        let decodedAsrModel = try c.decodeIfPresent(String.self, forKey: .asrModel) ?? fallback.asrModel
         languageHint = try c.decodeIfPresent(String.self, forKey: .languageHint) ?? fallback.languageHint
         enableLiveSmartMode = try c.decodeIfPresent(Bool.self, forKey: .enableLiveSmartMode) ?? true
         enableCleanupInTwoStage = try c.decodeIfPresent(Bool.self, forKey: .enableCleanupInTwoStage) ?? true
         shareProviderForCleanup = try c.decodeIfPresent(Bool.self, forKey: .shareProviderForCleanup) ?? true
         cleanupProvider = try c.decodeIfPresent(CloudProviderKind.self, forKey: .cleanupProvider) ?? fallback.cleanupProvider
         cleanupBaseURL = try c.decodeIfPresent(String.self, forKey: .cleanupBaseURL) ?? fallback.cleanupBaseURL
-        cleanupModel = try c.decodeIfPresent(String.self, forKey: .cleanupModel) ?? fallback.cleanupModel
+        let decodedCleanupModel = try c.decodeIfPresent(String.self, forKey: .cleanupModel) ?? fallback.cleanupModel
+        if asrProvider == .dashscope && decodedAsrModel.lowercased() == "qwen-omni-turbo" {
+            asrModel = "qwen3-omni-flash"
+        } else {
+            asrModel = decodedAsrModel
+        }
+        let effectiveCleanupProv = shareProviderForCleanup ? asrProvider : cleanupProvider
+        if effectiveCleanupProv == .dashscope {
+            let lowerCleanup = decodedCleanupModel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if lowerCleanup == "qwen-turbo" || lowerCleanup == "qwen-turbo-latest" {
+                cleanupModel = "qwen-flash"
+            } else {
+                cleanupModel = decodedCleanupModel
+            }
+        } else {
+            cleanupModel = decodedCleanupModel
+        }
         let decodedPrompt = try c.decodeIfPresent(String.self, forKey: .cleanupPrompt) ?? Self.defaultCleanupPrompt
         cleanupPrompt = (decodedPrompt == Self.legacyDefaultCleanupPrompt) ? Self.defaultCleanupPrompt : decodedPrompt
         customVocabularyText = try c.decodeIfPresent(String.self, forKey: .customVocabularyText) ?? ""
@@ -330,7 +346,7 @@ public struct VoketSettings: Codable, Equatable, Sendable {
             shareProviderForCleanup = true
             cleanupProvider = .dashscope
             cleanupBaseURL = "https://dashscope.aliyuncs.com"
-            cleanupModel = "qwen-turbo"
+            cleanupModel = "qwen-flash"
 
         case .siliconFlowSenseVoice:
             pipelineMode = .twoStage
@@ -369,23 +385,23 @@ public struct VoketSettings: Codable, Equatable, Sendable {
             pipelineMode = .twoStage
             asrProvider = .dashscope
             asrBaseURL = "https://dashscope.aliyuncs.com"
-            asrModel = "qwen3-asr-flash"
+            asrModel = "qwen-audio-4-asr"
             enableCleanupInTwoStage = true
             shareProviderForCleanup = true
             cleanupProvider = .dashscope
             cleanupBaseURL = "https://dashscope.aliyuncs.com"
-            cleanupModel = "qwen-turbo"
+            cleanupModel = "qwen-flash"
 
         case .dashscopeSingapore:
             pipelineMode = .twoStage
             asrProvider = .dashscope
             asrBaseURL = "https://dashscope-intl.aliyuncs.com"
-            asrModel = "qwen3-asr-flash"
+            asrModel = "qwen-audio-4-asr"
             enableCleanupInTwoStage = true
             shareProviderForCleanup = true
             cleanupProvider = .dashscope
             cleanupBaseURL = "https://dashscope-intl.aliyuncs.com"
-            cleanupModel = "qwen-turbo"
+            cleanupModel = "qwen-flash"
 
         case .groqFast:
             pipelineMode = .twoStage

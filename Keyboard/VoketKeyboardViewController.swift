@@ -415,14 +415,14 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                 updated.asrModel = "gemini-3.5-flash-lite"
             } else if updated.asrProvider == .dashscope
                         && (updated.asrModel.lowercased().contains("streaming") || updated.asrModel.lowercased().contains("realtime")) {
-                updated.asrModel = "qwen3-asr-flash"
+                updated.asrModel = "qwen3-omni-flash"
             }
         case .twoStage:
             if updated.asrProvider == .gemini && updated.asrModel.lowercased().contains("live") {
                 updated.asrModel = "gemini-transcribe-1"
             } else if updated.asrProvider == .dashscope
                         && (updated.asrModel.lowercased().contains("streaming") || updated.asrModel.lowercased().contains("realtime")) {
-                updated.asrModel = "qwen3-asr-flash"
+                updated.asrModel = "qwen-audio-4-asr"
             }
         }
         configStore.saveSettings(updated)
@@ -727,7 +727,9 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         notificationHaptic.notificationOccurred(.error)
         if let meta = failedVault.save(pcmData: pcm, selectedTextForEdit: editSelection, errorSummary: errorMessage) {
             let secs = max(1, Int(meta.audioSeconds.rounded()))
-            updateUI(statusMessage: "↻ \(secs)s 录音已保留 · 点此重试", isError: true, animated: true)
+            let conciseErr = String(errorMessage.prefix(24))
+            let detail = conciseErr.isEmpty ? "" : "（\(conciseErr)）"
+            updateUI(statusMessage: "↻ \(secs)s 已保留\(detail) · 点此重试", isError: true, animated: true)
         } else {
             updateUI(statusMessage: errorMessage, isError: true, animated: true)
         }
@@ -804,100 +806,9 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         processingTask?.cancel()
         processingTask = Task { [weak self] in
             guard let self else { return }
+            let result: LiveTranscribeResult
             do {
-                let result = try await live.finishAudioAndAwaitFinal(timeoutSeconds: 3.2)
-                guard !Task.isCancelled else { return }
-
-                let fallbackPreview = await MainActor.run {
-                    self.livePreviewText.trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-                let rawCommandText = result.finalText.isEmpty ? fallbackPreview : result.finalText
-
-                var resolvedText = rawCommandText
-                var editMs = 0
-                var totalUsage = result.usage
-
-                // Gemini Live natively embeds `sourceText` in its WebSocket setup; DashScope Live transcribes
-                // the voice edit instruction first, then applies it cleanly via the configured cleanup LLM.
-                if let selectedForEdit = editSelection,
-                   !selectedForEdit.isEmpty,
-                   settings.asrProvider != .gemini,
-                   !rawCommandText.isEmpty {
-                    await MainActor.run {
-                        self.livePreviewLabel.text = "正在按指令改写…"
-                        self.livePreviewLabel.textColor = self.mutedCaptionColor
-                    }
-                    let editStart = ContinuousClock.now
-                    let edited = try await self.pipeline.applySpeakToEdit(
-                        commandText: rawCommandText,
-                        selectedText: selectedForEdit,
-                        settings: settings,
-                        keys: keys
-                    )
-                    guard !Task.isCancelled else { return }
-                    let elapsed = editStart.duration(to: .now)
-                    editMs = max(0, Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
-                    let cleaned = edited.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !cleaned.isEmpty {
-                        resolvedText = cleaned
-                    }
-                    totalUsage = TokenUsage.combine(result.usage, edited.usage)
-                }
-
-                await MainActor.run {
-                    self.liveSession = nil
-                    self.inFlightPCMForCancelSave = nil
-                    self.inFlightEditSelectionForCancelSave = nil
-                    self.state = .idle
-                    self.failedVault.clear()
-                    self.livePreviewText = ""
-
-                    var finalText = resolvedText
-
-                    if !finalText.isEmpty,
-                       !wasEdit,
-                       settings.appendTrailingSpaceForLatin,
-                       let lastScalar = finalText.unicodeScalars.last,
-                       lastScalar.isASCII,
-                       CharacterSet.alphanumerics.contains(lastScalar) {
-                        finalText.append(" ")
-                    }
-
-                    let totalMs = result.postStopMs + editMs
-
-                    if finalText.isEmpty {
-                        if wasEdit {
-                            self.textDocumentProxy.deleteBackward()
-                            self.lastUndoAction = nil
-                            self.notificationHaptic.notificationOccurred(.success)
-                            self.updateUI(statusMessage: "已清除选中文本", isError: false, animated: true)
-                        } else {
-                            self.updateUI(statusMessage: "未识别到有效文字", isError: false, animated: true)
-                        }
-                    } else {
-                        self.textDocumentProxy.insertText(finalText)
-                        self.lastUndoAction = .deleteInserted(count: finalText.count)
-                        self.notificationHaptic.notificationOccurred(.success)
-                        let waitSec = Double(totalMs) / 1000.0
-                        let tokSuffix = totalUsage.map { $0.totalTokens > 0 ? " · \($0.totalTokens) tok" : "" } ?? ""
-                        let verb = wasEdit ? "已改写" : "已完成"
-                        self.updateUI(statusMessage: String(format: "%@ · %.2fs%@", verb, waitSec, tokSuffix), isError: false, animated: true)
-                    }
-
-                    self.historyStore.append(
-                        DictationHistoryEntry(
-                            providerSummary: settings.shortStatusBadge,
-                            audioSeconds: audioSeconds,
-                            asrMs: result.postStopMs,
-                            cleanupMs: editMs,
-                            totalMs: totalMs,
-                            rawTranscript: rawCommandText,
-                            finalText: finalText,
-                            usage: totalUsage
-                        )
-                    )
-                    self.prewarmStandbyIfNeeded()
-                }
+                result = try await live.finishAudioAndAwaitFinal(timeoutSeconds: 3.2)
             } catch is CancellationError {
                 await MainActor.run {
                     self.liveSession = nil
@@ -908,6 +819,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                     self.updateIdleHint()
                     self.prewarmStandbyIfNeeded()
                 }
+                return
             } catch {
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
@@ -924,6 +836,142 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                         self.prewarmStandbyIfNeeded()
                     }
                 }
+                return
+            }
+
+            guard !Task.isCancelled else { return }
+
+            let fallbackPreview = await MainActor.run {
+                self.livePreviewText.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let rawCommandText = result.finalText.isEmpty ? fallbackPreview : result.finalText
+
+            var resolvedText = rawCommandText
+            var editMs = 0
+            var totalUsage = result.usage
+
+            // Gemini Live natively embeds `sourceText` in its WebSocket setup; DashScope Live transcribes
+            // the voice edit instruction first, then applies it cleanly via the configured cleanup LLM.
+            if let selectedForEdit = editSelection,
+               !selectedForEdit.isEmpty,
+               settings.asrProvider != .gemini,
+               !rawCommandText.isEmpty {
+                await MainActor.run {
+                    self.livePreviewLabel.text = "正在按指令改写…"
+                    self.livePreviewLabel.textColor = self.mutedCaptionColor
+                }
+                let editStart = ContinuousClock.now
+                do {
+                    let edited = try await self.pipeline.applySpeakToEdit(
+                        commandText: rawCommandText,
+                        selectedText: selectedForEdit,
+                        settings: settings,
+                        keys: keys
+                    )
+                    guard !Task.isCancelled else { return }
+                    let elapsed = editStart.duration(to: .now)
+                    editMs = max(0, Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
+                    let cleaned = edited.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !cleaned.isEmpty {
+                        resolvedText = cleaned
+                    }
+                    totalUsage = TokenUsage.combine(result.usage, edited.usage)
+                } catch is CancellationError {
+                    await MainActor.run {
+                        self.liveSession = nil
+                        self.inFlightPCMForCancelSave = nil
+                        self.inFlightEditSelectionForCancelSave = nil
+                        self.state = .idle
+                        self.livePreviewText = ""
+                        self.updateIdleHint()
+                        self.prewarmStandbyIfNeeded()
+                    }
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    let elapsed = editStart.duration(to: .now)
+                    let failedEditMs = max(0, Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
+                    await MainActor.run {
+                        self.liveSession = nil
+                        self.inFlightPCMForCancelSave = nil
+                        self.inFlightEditSelectionForCancelSave = nil
+                        self.livePreviewText = ""
+                        self.historyStore.append(
+                            DictationHistoryEntry(
+                                providerSummary: settings.shortStatusBadge,
+                                audioSeconds: audioSeconds,
+                                asrMs: result.postStopMs,
+                                cleanupMs: failedEditMs,
+                                totalMs: result.postStopMs + failedEditMs,
+                                rawTranscript: rawCommandText,
+                                finalText: "",
+                                errorMessage: error.localizedDescription
+                            )
+                        )
+                        self.stashFailedRecordingAndNotify(
+                            pcm: capturedPCM,
+                            editSelection: editSelection,
+                            errorMessage: error.localizedDescription
+                        )
+                        self.prewarmStandbyIfNeeded()
+                    }
+                    return
+                }
+            }
+
+            await MainActor.run {
+                self.liveSession = nil
+                self.inFlightPCMForCancelSave = nil
+                self.inFlightEditSelectionForCancelSave = nil
+                self.state = .idle
+                self.failedVault.clear()
+                self.livePreviewText = ""
+
+                var finalText = resolvedText
+
+                if !finalText.isEmpty,
+                   !wasEdit,
+                   settings.appendTrailingSpaceForLatin,
+                   let lastScalar = finalText.unicodeScalars.last,
+                   lastScalar.isASCII,
+                   CharacterSet.alphanumerics.contains(lastScalar) {
+                    finalText.append(" ")
+                }
+
+                let totalMs = result.postStopMs + editMs
+
+                if finalText.isEmpty {
+                    if wasEdit {
+                        self.textDocumentProxy.deleteBackward()
+                        self.lastUndoAction = nil
+                        self.notificationHaptic.notificationOccurred(.success)
+                        self.updateUI(statusMessage: "已清除选中文本", isError: false, animated: true)
+                    } else {
+                        self.updateUI(statusMessage: "未识别到有效文字", isError: false, animated: true)
+                    }
+                } else {
+                    self.textDocumentProxy.insertText(finalText)
+                    self.lastUndoAction = .deleteInserted(count: finalText.count)
+                    self.notificationHaptic.notificationOccurred(.success)
+                    let waitSec = Double(totalMs) / 1000.0
+                    let tokSuffix = totalUsage.map { $0.totalTokens > 0 ? " · \($0.totalTokens) tok" : "" } ?? ""
+                    let verb = wasEdit ? "已改写" : "已完成"
+                    self.updateUI(statusMessage: String(format: "%@ · %.2fs%@", verb, waitSec, tokSuffix), isError: false, animated: true)
+                }
+
+                self.historyStore.append(
+                    DictationHistoryEntry(
+                        providerSummary: settings.shortStatusBadge,
+                        audioSeconds: audioSeconds,
+                        asrMs: result.postStopMs,
+                        cleanupMs: editMs,
+                        totalMs: totalMs,
+                        rawTranscript: rawCommandText,
+                        finalText: finalText,
+                        usage: totalUsage
+                    )
+                )
+                self.prewarmStandbyIfNeeded()
             }
         }
     }

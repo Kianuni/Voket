@@ -927,11 +927,13 @@ struct SettingsView: View {
             case .realtimeStreaming:
                 settings.asrModel = "qwen-audio-4-asr-streaming"
             case .directMultimodal:
-                settings.asrModel = "qwen-omni-turbo"
+                settings.asrModel = "qwen3-omni-flash"
             case .twoStage:
-                settings.asrModel = "qwen3-asr-flash"
+                settings.asrModel = "qwen-audio-4-asr"
                 settings.enableCleanupInTwoStage = true
-                if settings.cleanupModel.isEmpty { settings.cleanupModel = "qwen-turbo" }
+                if settings.cleanupModel.isEmpty || settings.cleanupModel.lowercased() == "qwen-turbo" {
+                    settings.cleanupModel = "qwen-flash"
+                }
             }
         case .siliconFlow:
             settings.pipelineMode = .twoStage
@@ -965,8 +967,8 @@ struct SettingsView: View {
         case .dashscope:
             switch mode {
             case .realtimeStreaming: return ["qwen-audio-4-asr-streaming", "qwen3-asr-flash-realtime"]
-            case .directMultimodal: return ["qwen-omni-turbo", "qwen3-asr-flash"]
-            case .twoStage: return ["qwen3-asr-flash", "qwen-audio-4-asr"]
+            case .directMultimodal: return ["qwen3-omni-flash", "qwen-audio-4-asr", "qwen3-asr-flash"]
+            case .twoStage: return ["qwen-audio-4-asr", "qwen3-asr-flash"]
             }
         case .openAICompatible:
             if mode == .directMultimodal {
@@ -994,7 +996,7 @@ struct SettingsView: View {
         case .gemini:
             return ["gemini-3.5-flash-lite", "gemini-helium"]
         case .dashscope:
-            return ["qwen-turbo", "qwen-flash", "qwen-plus"]
+            return ["qwen-flash", "qwen-plus", "qwen3.8-flash"]
         case .openAICompatible:
             let lower = baseURL.lowercased()
             if lower.contains("siliconflow") {

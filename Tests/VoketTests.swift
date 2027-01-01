@@ -413,14 +413,16 @@ final class VoketTests: XCTestCase {
             }()
             let bodyStr = String(decoding: bodyData, as: UTF8.self)
             if url.contains("/multimodal-generation/generation") {
-                if bodyStr.contains("data:audio/wav;base64,") && bodyStr.contains("qwen3-asr-flash") {
+                if bodyStr.contains("data:audio/wav;base64,") && bodyStr.contains("qwen-audio-4-asr") {
                     sawDashScopeWAV = true
                 }
                 let data = #"{"output":{"choices":[{"message":{"content":[{"text":"改成13"}]}}]},"usage":{"input_tokens":80,"output_tokens":4,"total_tokens":84}}"#.data(using: .utf8)!
                 return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
             }
             if url.contains("/compatible-mode/v1/chat/completions") {
-                if bodyStr.contains("qwen-turbo") && bodyStr.contains("<selected_text>\\n12\\n</selected_text>") {
+                if bodyStr.contains("\"qwen-flash\"")
+                    && bodyStr.contains("\"enable_thinking\":false")
+                    && bodyStr.contains("<selected_text>\\n12\\n</selected_text>") {
                     sawDashScopeEditLLM = true
                 }
                 let data = #"{"choices":[{"message":{"content":"13"}}],"usage":{"prompt_tokens":120,"completion_tokens":2,"total_tokens":122}}"#.data(using: .utf8)!
@@ -439,6 +441,8 @@ final class VoketTests: XCTestCase {
 
         var settings = VoketSettings.defaultSettings()
         settings.applyPreset(.dashscopeLiveStream)
+        // Also verify legacy retired `qwen-turbo` auto-migrates to `qwen-flash`
+        settings.cleanupModel = "qwen-turbo"
 
         let outcome = try await pipeline.process(
             pcmData: pcm,
@@ -451,6 +455,11 @@ final class VoketTests: XCTestCase {
         XCTAssertEqual(outcome.rawTranscript, "改成13")
         XCTAssertEqual(outcome.finalText, "13")
         XCTAssertEqual(outcome.usage?.totalTokens, 206)
+
+        // Verify persisted legacy JSON with `qwen-turbo` decodes straight to `qwen-flash`
+        let encoded = try JSONEncoder().encode(settings)
+        let decoded = try JSONDecoder().decode(VoketSettings.self, from: encoded)
+        XCTAssertEqual(decoded.cleanupModel, "qwen-flash")
     }
 
     // MARK: - Gemini Live Transcribe 1 WebSocket Wire Protocol & Speak-to-Edit `sourceText`

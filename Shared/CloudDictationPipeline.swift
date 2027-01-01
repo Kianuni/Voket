@@ -74,7 +74,7 @@ public struct CloudDictationPipeline: Sendable {
                         wavFallback: wavFallback,
                         provider: .dashscope,
                         baseURL: settings.asrBaseURL,
-                        model: "qwen3-asr-flash",
+                        model: "qwen-audio-4-asr",
                         apiKey: keys.asrKey,
                         vocabulary: vocabulary,
                         languageHint: settings.languageHint,
@@ -249,10 +249,10 @@ public struct CloudDictationPipeline: Sendable {
         let rawModel = settings.cleanupModel.trimmingCharacters(in: .whitespacesAndNewlines)
         let model: String
         if !rawModel.isEmpty {
-            model = rawModel
+            model = cleanupProvider == .dashscope ? CloudDictationClient.migratedDashScopeModel(rawModel) : rawModel
         } else {
             switch cleanupProvider {
-            case .dashscope: model = "qwen-turbo"
+            case .dashscope: model = "qwen-flash"
             case .gemini: model = "gemini-3.5-flash-lite"
             case .openAICompatible: model = "gpt-4o-mini"
             }

@@ -129,15 +129,16 @@ public struct CloudDictationClient: Sendable {
         guard !key.isEmpty else { throw CloudDictationError.missingAPIKey(provider.shortName(forBaseURL: baseURL)) }
         let modelName = model.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        let effectiveModel = provider == .dashscope ? Self.migratedDashScopeModel(modelName) : modelName
         let request: URLRequest
         switch provider {
         case .gemini:
-            if Self.isGeminiDedicatedTranscribeModel(modelName) {
+            if Self.isGeminiDedicatedTranscribeModel(effectiveModel) {
                 request = try Self.makeGeminiTranscribeRequest(
                     audioData: audio.data,
                     mimeType: audio.mimeType,
                     baseURL: baseURL,
-                    model: modelName,
+                    model: effectiveModel,
                     apiKey: key,
                     smartMode: smartMode,
                     vocabulary: vocabulary,
@@ -149,7 +150,7 @@ public struct CloudDictationClient: Sendable {
                     audioData: audio.data,
                     mimeType: audio.mimeType,
                     baseURL: baseURL,
-                    model: modelName,
+                    model: effectiveModel,
                     apiKey: key,
                     systemPrompt: systemPrompt,
                     timeoutSeconds: timeoutSeconds
@@ -157,12 +158,12 @@ public struct CloudDictationClient: Sendable {
             }
 
         case .dashscope:
-            if Self.isDashScopeDedicatedASRModel(modelName) {
+            if Self.isDashScopeDedicatedASRModel(effectiveModel) {
                 request = try Self.makeDashScopeASRRequest(
                     audioData: wavFallback,
                     mimeType: "audio/wav",
                     baseURL: baseURL,
-                    model: modelName,
+                    model: effectiveModel,
                     apiKey: key,
                     vocabulary: vocabulary,
                     languageHint: languageHint,
@@ -172,7 +173,7 @@ public struct CloudDictationClient: Sendable {
                 request = try Self.makeOpenAIChatAudioRequest(
                     wavData: wavFallback,
                     baseURL: Self.dashScopeCompatibleBaseURL(baseURL),
-                    model: modelName,
+                    model: effectiveModel,
                     apiKey: key,
                     systemPrompt: systemPrompt,
                     useDataURI: true,
@@ -184,7 +185,7 @@ public struct CloudDictationClient: Sendable {
             request = try Self.makeOpenAIChatAudioRequest(
                 wavData: wavFallback,
                 baseURL: baseURL,
-                model: modelName,
+                model: effectiveModel,
                 apiKey: key,
                 systemPrompt: systemPrompt,
                 useDataURI: false,
@@ -192,9 +193,9 @@ public struct CloudDictationClient: Sendable {
             )
         }
 
-        let responseData = try await perform(request)
+        let responseData = try await perform(request, modelLabel: effectiveModel)
         let text = Self.cleanSenseVoiceTags(
-            try Self.parseText(from: responseData, provider: provider, isDashScopeNativeASR: provider == .dashscope && Self.isDashScopeDedicatedASRModel(modelName))
+            try Self.parseText(from: responseData, provider: provider, isDashScopeNativeASR: provider == .dashscope && Self.isDashScopeDedicatedASRModel(effectiveModel))
         )
         return CloudTextResponse(text: text, usage: Self.parseTokenUsage(from: responseData))
     }
@@ -270,7 +271,7 @@ public struct CloudDictationClient: Sendable {
             )
         }
 
-        let responseData = try await perform(request)
+        let responseData = try await perform(request, modelLabel: modelName)
         let usage = Self.parseTokenUsage(from: responseData)
         if provider == .openAICompatible {
             let text = Self.cleanSenseVoiceTags(try Self.parseOpenAITranscriptionResponse(responseData))
@@ -299,13 +300,15 @@ public struct CloudDictationClient: Sendable {
         guard !key.isEmpty else { throw CloudDictationError.missingAPIKey(provider.displayName) }
         let modelName = model.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        let effectiveModel = provider == .dashscope ? Self.migratedDashScopeModel(modelName) : modelName
+
         let request: URLRequest
         switch provider {
         case .gemini:
             request = try Self.makeGeminiTextCleanupRequest(
                 transcript: trimmedInput,
                 baseURL: baseURL,
-                model: modelName,
+                model: effectiveModel,
                 apiKey: key,
                 systemPrompt: systemPrompt,
                 timeoutSeconds: timeoutSeconds
@@ -315,9 +318,10 @@ public struct CloudDictationClient: Sendable {
             request = try Self.makeOpenAIChatTextRequest(
                 transcript: trimmedInput,
                 baseURL: Self.dashScopeCompatibleBaseURL(baseURL),
-                model: modelName,
+                model: effectiveModel,
                 apiKey: key,
                 systemPrompt: systemPrompt,
+                disableThinking: Self.isDashScopeThinkingCapableModel(effectiveModel),
                 timeoutSeconds: timeoutSeconds
             )
 
@@ -325,14 +329,14 @@ public struct CloudDictationClient: Sendable {
             request = try Self.makeOpenAIChatTextRequest(
                 transcript: trimmedInput,
                 baseURL: baseURL,
-                model: modelName,
+                model: effectiveModel,
                 apiKey: key,
                 systemPrompt: systemPrompt,
                 timeoutSeconds: timeoutSeconds
             )
         }
 
-        let responseData = try await perform(request)
+        let responseData = try await perform(request, modelLabel: effectiveModel)
         let text = try Self.parseText(from: responseData, provider: provider, isDashScopeNativeASR: false)
         return CloudTextResponse(text: text, usage: Self.parseTokenUsage(from: responseData))
     }
@@ -410,6 +414,27 @@ public struct CloudDictationClient: Sendable {
 
     static func isGeminiDedicatedTranscribeModel(_ model: String) -> Bool {
         model.lowercased().contains("transcribe")
+    }
+
+    /// Maps retired DashScope legacy aliases (`qwen-turbo`, `qwen-omni-turbo`) to active fast replacements.
+    static func migratedDashScopeModel(_ model: String) -> String {
+        let lower = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch lower {
+        case "qwen-turbo", "qwen-turbo-latest":
+            return "qwen-flash"
+        case "qwen-omni-turbo", "qwen-omni-turbo-latest":
+            return "qwen3-omni-flash"
+        default:
+            return model.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    static func isDashScopeThinkingCapableModel(_ model: String) -> Bool {
+        let lower = model.lowercased()
+        return lower.contains("qwen-flash")
+            || lower.contains("qwen-plus")
+            || lower.contains("qwen3")
+            || lower.contains("qwen4")
     }
 
     static func isDashScopeDedicatedASRModel(_ model: String) -> Bool {
@@ -770,6 +795,7 @@ public struct CloudDictationClient: Sendable {
         model: String,
         apiKey: String,
         systemPrompt: String,
+        disableThinking: Bool = false,
         timeoutSeconds: Double
     ) throws -> URLRequest {
         let base = normalizedBaseURL(baseURL, fallback: CloudProviderKind.openAICompatible.defaultBaseURL)
@@ -783,7 +809,7 @@ public struct CloudDictationClient: Sendable {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "model": model,
             "temperature": 0.1,
             "messages": [
@@ -791,6 +817,9 @@ public struct CloudDictationClient: Sendable {
                 ["role": "user", "content": transcript],
             ],
         ]
+        if disableThinking {
+            payload["enable_thinking"] = false
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
         return request
     }
@@ -1001,7 +1030,7 @@ public struct CloudDictationClient: Sendable {
 
     // MARK: - Transport
 
-    private func perform(_ request: URLRequest) async throws -> Data {
+    private func perform(_ request: URLRequest, modelLabel: String? = nil) async throws -> Data {
         let data: Data
         let response: URLResponse
         do {
@@ -1022,9 +1051,16 @@ public struct CloudDictationClient: Sendable {
             throw CloudDictationError.networkFailure("无效的服务器响应")
         }
         guard (200...299).contains(http.statusCode) else {
+            let rawMsg = Self.extractErrorMessage(from: data)
+            let taggedMsg: String
+            if let modelLabel, !modelLabel.isEmpty, http.statusCode == 404 {
+                taggedMsg = "[\(modelLabel)] \(rawMsg)"
+            } else {
+                taggedMsg = rawMsg
+            }
             throw CloudDictationError.httpError(
                 statusCode: http.statusCode,
-                message: Self.extractErrorMessage(from: data)
+                message: taggedMsg
             )
         }
         return data
