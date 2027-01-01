@@ -238,9 +238,6 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             return live
 
         case .dashscope:
-            guard sourceText == nil || sourceText?.isEmpty == true else {
-                return nil
-            }
             let live = DashScopeLiveTranscribeSession()
             let lowerModel = settings.asrModel.lowercased()
             let model = (lowerModel.contains("streaming") || lowerModel.contains("realtime"))
@@ -307,7 +304,8 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         sourceText: String?
     ) throws -> (any RealtimeTranscribeSessionProtocol)? {
         let trimmedSource = sourceText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if trimmedSource.isEmpty,
+        let canReuseStandby = trimmedSource.isEmpty || settings.asrProvider == .dashscope
+        if canReuseStandby,
            let warm = standbySession,
            standbyFingerprint == makeSessionFingerprint(for: settings, apiKey: apiKey),
            warm.isUsableForPrewarm,
@@ -410,14 +408,14 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                 updated.asrModel = "gemini-3.5-flash-lite"
             } else if updated.asrProvider == .dashscope
                         && (updated.asrModel.lowercased().contains("streaming") || updated.asrModel.lowercased().contains("realtime")) {
-                updated.asrModel = "qwen-audio-4-asr"
+                updated.asrModel = "qwen3-asr-flash"
             }
         case .twoStage:
             if updated.asrProvider == .gemini && updated.asrModel.lowercased().contains("live") {
                 updated.asrModel = "gemini-transcribe-1"
             } else if updated.asrProvider == .dashscope
                         && (updated.asrModel.lowercased().contains("streaming") || updated.asrModel.lowercased().contains("realtime")) {
-                updated.asrModel = "qwen-audio-4-asr"
+                updated.asrModel = "qwen3-asr-flash"
             }
         }
         configStore.saveSettings(updated)
@@ -794,24 +792,60 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         }
         updateUI(statusMessage: nil, animated: true)
 
+        let keys = configStore.resolvedAPIKeys(for: settings)
+
         processingTask?.cancel()
         processingTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let result = try await live.finishAudioAndAwaitFinal(timeoutSeconds: 3.2)
                 guard !Task.isCancelled else { return }
+
+                let fallbackPreview = await MainActor.run {
+                    self.livePreviewText.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                let rawCommandText = result.finalText.isEmpty ? fallbackPreview : result.finalText
+
+                var resolvedText = rawCommandText
+                var editMs = 0
+                var totalUsage = result.usage
+
+                // Gemini Live natively embeds `sourceText` in its WebSocket setup; DashScope Live transcribes
+                // the voice edit instruction first, then applies it cleanly via the configured cleanup LLM.
+                if let selectedForEdit = editSelection,
+                   !selectedForEdit.isEmpty,
+                   settings.asrProvider != .gemini,
+                   !rawCommandText.isEmpty {
+                    await MainActor.run {
+                        self.livePreviewLabel.text = "正在按指令改写…"
+                        self.livePreviewLabel.textColor = self.mutedCaptionColor
+                    }
+                    let editStart = ContinuousClock.now
+                    let edited = try await self.pipeline.applySpeakToEdit(
+                        commandText: rawCommandText,
+                        selectedText: selectedForEdit,
+                        settings: settings,
+                        keys: keys
+                    )
+                    guard !Task.isCancelled else { return }
+                    let elapsed = editStart.duration(to: .now)
+                    editMs = max(0, Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
+                    let cleaned = edited.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !cleaned.isEmpty {
+                        resolvedText = cleaned
+                    }
+                    totalUsage = TokenUsage.combine(result.usage, edited.usage)
+                }
+
                 await MainActor.run {
                     self.liveSession = nil
                     self.inFlightPCMForCancelSave = nil
                     self.inFlightEditSelectionForCancelSave = nil
                     self.state = .idle
                     self.failedVault.clear()
-
-                    var finalText = result.finalText
-                    if finalText.isEmpty {
-                        finalText = self.livePreviewText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    }
                     self.livePreviewText = ""
+
+                    var finalText = resolvedText
 
                     if !finalText.isEmpty,
                        !wasEdit,
@@ -821,6 +855,8 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                        CharacterSet.alphanumerics.contains(lastScalar) {
                         finalText.append(" ")
                     }
+
+                    let totalMs = result.postStopMs + editMs
 
                     if finalText.isEmpty {
                         if wasEdit {
@@ -835,8 +871,8 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                         self.textDocumentProxy.insertText(finalText)
                         self.lastInsertedCharCount = finalText.count
                         self.notificationHaptic.notificationOccurred(.success)
-                        let waitSec = Double(result.postStopMs) / 1000.0
-                        let tokSuffix = result.usage.map { $0.totalTokens > 0 ? " · \($0.totalTokens) tok" : "" } ?? ""
+                        let waitSec = Double(totalMs) / 1000.0
+                        let tokSuffix = totalUsage.map { $0.totalTokens > 0 ? " · \($0.totalTokens) tok" : "" } ?? ""
                         let verb = wasEdit ? "已改写" : "已完成"
                         self.updateUI(statusMessage: String(format: "%@ · %.2fs%@", verb, waitSec, tokSuffix), isError: false, animated: true)
                     }
@@ -846,11 +882,11 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                             providerSummary: settings.shortStatusBadge,
                             audioSeconds: audioSeconds,
                             asrMs: result.postStopMs,
-                            cleanupMs: 0,
-                            totalMs: result.postStopMs,
-                            rawTranscript: finalText,
+                            cleanupMs: editMs,
+                            totalMs: totalMs,
+                            rawTranscript: rawCommandText,
                             finalText: finalText,
-                            usage: result.usage
+                            usage: totalUsage
                         )
                     )
                     self.prewarmStandbyIfNeeded()

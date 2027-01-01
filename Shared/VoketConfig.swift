@@ -369,7 +369,7 @@ public struct VoketSettings: Codable, Equatable, Sendable {
             pipelineMode = .twoStage
             asrProvider = .dashscope
             asrBaseURL = "https://dashscope.aliyuncs.com"
-            asrModel = "qwen-audio-4-asr"
+            asrModel = "qwen3-asr-flash"
             enableCleanupInTwoStage = true
             shareProviderForCleanup = true
             cleanupProvider = .dashscope
@@ -380,7 +380,7 @@ public struct VoketSettings: Codable, Equatable, Sendable {
             pipelineMode = .twoStage
             asrProvider = .dashscope
             asrBaseURL = "https://dashscope-intl.aliyuncs.com"
-            asrModel = "qwen-audio-4-asr"
+            asrModel = "qwen3-asr-flash"
             enableCleanupInTwoStage = true
             shareProviderForCleanup = true
             cleanupProvider = .dashscope

@@ -929,7 +929,7 @@ struct SettingsView: View {
             case .directMultimodal:
                 settings.asrModel = "qwen-omni-turbo"
             case .twoStage:
-                settings.asrModel = "qwen-audio-4-asr"
+                settings.asrModel = "qwen3-asr-flash"
                 settings.enableCleanupInTwoStage = true
                 if settings.cleanupModel.isEmpty { settings.cleanupModel = "qwen-turbo" }
             }
@@ -965,8 +965,8 @@ struct SettingsView: View {
         case .dashscope:
             switch mode {
             case .realtimeStreaming: return ["qwen-audio-4-asr-streaming", "qwen3-asr-flash-realtime"]
-            case .directMultimodal: return ["qwen-omni-turbo", "qwen-audio-4-asr"]
-            case .twoStage: return ["qwen-audio-4-asr", "qwen3-asr-flash"]
+            case .directMultimodal: return ["qwen-omni-turbo", "qwen3-asr-flash"]
+            case .twoStage: return ["qwen3-asr-flash", "qwen-audio-4-asr"]
             }
         case .openAICompatible:
             if mode == .directMultimodal {

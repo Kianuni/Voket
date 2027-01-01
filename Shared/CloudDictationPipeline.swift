@@ -66,34 +66,64 @@ public struct CloudDictationPipeline: Sendable {
 
             switch settings.pipelineMode {
             case .realtimeStreaming:
-                // Fallback unary path (e.g. one-tap retry after a WebSocket drop)
+                // Fallback unary path (e.g. one-tap retry after a WebSocket drop or DashScope Speak-to-Edit retry)
                 let stageStart = ContinuousClock.now
-                let fallbackModel: String
-                if settings.asrProvider == .gemini {
-                    fallbackModel = editTarget.isEmpty ? "gemini-transcribe-1" : "gemini-3.5-flash-lite"
-                } else if settings.asrProvider == .dashscope {
-                    fallbackModel = "qwen-audio-4-asr"
+                if settings.asrProvider == .dashscope {
+                    let asrResponse = try await client.transcribeAudio(
+                        audio: compactAudio,
+                        wavFallback: wavFallback,
+                        provider: .dashscope,
+                        baseURL: settings.asrBaseURL,
+                        model: "qwen3-asr-flash",
+                        apiKey: keys.asrKey,
+                        vocabulary: vocabulary,
+                        languageHint: settings.languageHint,
+                        timeoutSeconds: settings.timeoutSeconds
+                    )
+                    asrMs = Self.elapsedMs(since: stageStart)
+                    rawText = asrResponse.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !editTarget.isEmpty, !rawText.isEmpty {
+                        let cleanupStart = ContinuousClock.now
+                        let edited = try await applySpeakToEdit(
+                            commandText: rawText,
+                            selectedText: editTarget,
+                            settings: settings,
+                            keys: keys
+                        )
+                        cleanupMs = Self.elapsedMs(since: cleanupStart)
+                        finalText = Self.postProcessOutput(edited.text.isEmpty ? rawText : edited.text)
+                        usage = TokenUsage.combine(asrResponse.usage, edited.usage)
+                    } else {
+                        cleanupMs = 0
+                        finalText = Self.postProcessOutput(rawText)
+                        usage = asrResponse.usage
+                    }
                 } else {
-                    fallbackModel = settings.asrModel
+                    let fallbackModel: String
+                    if settings.asrProvider == .gemini {
+                        fallbackModel = editTarget.isEmpty ? "gemini-transcribe-1" : "gemini-3.5-flash-lite"
+                    } else {
+                        fallbackModel = settings.asrModel
+                    }
+                    let response = try await client.directAudioToText(
+                        audio: compactAudio,
+                        wavFallback: wavFallback,
+                        provider: settings.asrProvider,
+                        baseURL: settings.asrBaseURL,
+                        model: fallbackModel,
+                        apiKey: keys.asrKey,
+                        systemPrompt: composedPrompt,
+                        vocabulary: vocabulary,
+                        languageHint: settings.languageHint,
+                        smartMode: settings.enableLiveSmartMode,
+                        timeoutSeconds: settings.timeoutSeconds
+                    )
+                    asrMs = Self.elapsedMs(since: stageStart)
+                    cleanupMs = 0
+                    rawText = response.text
+                    finalText = Self.postProcessOutput(response.text)
+                    usage = response.usage
                 }
-                let response = try await client.directAudioToText(
-                    audio: compactAudio,
-                    wavFallback: wavFallback,
-                    provider: settings.asrProvider,
-                    baseURL: settings.asrBaseURL,
-                    model: fallbackModel,
-                    apiKey: keys.asrKey,
-                    systemPrompt: composedPrompt,
-                    vocabulary: vocabulary,
-                    languageHint: settings.languageHint,
-                    smartMode: settings.enableLiveSmartMode,
-                    timeoutSeconds: settings.timeoutSeconds
-                )
-                asrMs = Self.elapsedMs(since: stageStart)
-                cleanupMs = 0
-                rawText = response.text
-                finalText = Self.postProcessOutput(response.text)
-                usage = response.usage
 
             case .directMultimodal:
                 let stageStart = ContinuousClock.now
@@ -120,6 +150,7 @@ public struct CloudDictationPipeline: Sendable {
                 let asrStart = ContinuousClock.now
                 let asrResponse = try await client.transcribeAudio(
                     audio: compactAudio,
+                    wavFallback: wavFallback,
                     provider: settings.asrProvider,
                     baseURL: settings.asrBaseURL,
                     model: settings.asrModel,
@@ -200,6 +231,48 @@ public struct CloudDictationPipeline: Sendable {
             )
             throw error
         }
+    }
+
+    /// Applies a transcribed Speak-to-Edit voice command against selected text (used by DashScope Live Streaming and retries).
+    public func applySpeakToEdit(
+        commandText: String,
+        selectedText: String,
+        settings: VoketSettings,
+        keys: ResolvedAPIKeys
+    ) async throws -> CloudTextResponse {
+        let trimmedCmd = commandText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSel = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedCmd.isEmpty else { return CloudTextResponse(text: trimmedSel, usage: nil) }
+
+        let cleanupProvider = settings.effectiveCleanupProvider
+        let cleanupBaseURL = settings.effectiveCleanupBaseURL
+        let rawModel = settings.cleanupModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model: String
+        if !rawModel.isEmpty {
+            model = rawModel
+        } else {
+            switch cleanupProvider {
+            case .dashscope: model = "qwen-turbo"
+            case .gemini: model = "gemini-3.5-flash-lite"
+            case .openAICompatible: model = "gpt-4o-mini"
+            }
+        }
+
+        let prompt = Self.makeSpeakToEditSystemPrompt(
+            selectedText: trimmedSel,
+            parsedVocab: settings.parsedVocabularyDetail
+        )
+        let userInput = "【待修改原文】\n<selected_text>\n\(trimmedSel)\n</selected_text>\n\n【用户口述修改指令】\n<transcript>\n\(trimmedCmd)\n</transcript>"
+        let response = try await client.polishTranscript(
+            transcript: userInput,
+            provider: cleanupProvider,
+            baseURL: cleanupBaseURL,
+            model: model,
+            apiKey: keys.cleanupKey,
+            systemPrompt: prompt,
+            timeoutSeconds: settings.timeoutSeconds
+        )
+        return CloudTextResponse(text: Self.postProcessOutput(response.text), usage: response.usage)
     }
 
     /// Short acknowledgments (< 4 letters/digits/ideographs, e.g. "好的", "收到", "OK") skip Stage 2 LLM

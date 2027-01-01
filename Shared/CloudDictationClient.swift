@@ -159,8 +159,8 @@ public struct CloudDictationClient: Sendable {
         case .dashscope:
             if Self.isDashScopeDedicatedASRModel(modelName) {
                 request = try Self.makeDashScopeASRRequest(
-                    audioData: audio.data,
-                    mimeType: audio.mimeType,
+                    audioData: wavFallback,
+                    mimeType: "audio/wav",
                     baseURL: baseURL,
                     model: modelName,
                     apiKey: key,
@@ -202,6 +202,7 @@ public struct CloudDictationClient: Sendable {
     /// Dedicated ASR call (Stage 1 of two-stage pipeline, supporting SenseVoiceSmall / Whisper V3 Turbo / Voxtral / Qwen-Audio-4 / Gemini Transcribe 1).
     public func transcribeAudio(
         audio: EncodedAudioPayload,
+        wavFallback: Data? = nil,
         provider: CloudProviderKind,
         baseURL: String,
         model: String,
@@ -218,8 +219,8 @@ public struct CloudDictationClient: Sendable {
         switch provider {
         case .dashscope:
             request = try Self.makeDashScopeASRRequest(
-                audioData: audio.data,
-                mimeType: audio.mimeType,
+                audioData: wavFallback ?? audio.data,
+                mimeType: wavFallback != nil ? "audio/wav" : audio.mimeType,
                 baseURL: baseURL,
                 model: modelName,
                 apiKey: key,

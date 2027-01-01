@@ -378,6 +378,81 @@ final class VoketTests: XCTestCase {
         XCTAssertEqual(outcome.usage?.totalTokens, 206)
     }
 
+    func testDashScopeRealtimeSpeakToEditFallbackUsesWAVAndLLM() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockCloudURLProtocol.self]
+        let session = URLSession(configuration: config)
+
+        let suiteName = "dev.voket.Voket.tests.dashscope.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let pipeline = CloudDictationPipeline(
+            client: CloudDictationClient(session: session),
+            historyStore: DictationHistoryStore(defaults: defaults)
+        )
+
+        var sawDashScopeWAV = false
+        var sawDashScopeEditLLM = false
+
+        MockCloudURLProtocol.handler = { request in
+            let url = request.url?.absoluteString ?? ""
+            let bodyData: Data = {
+                if let direct = request.httpBody { return direct }
+                guard let stream = request.httpBodyStream else { return Data() }
+                stream.open()
+                defer { stream.close() }
+                var collected = Data()
+                var buffer = [UInt8](repeating: 0, count: 8192)
+                while stream.hasBytesAvailable {
+                    let count = stream.read(&buffer, maxLength: buffer.count)
+                    if count <= 0 { break }
+                    collected.append(buffer, count: count)
+                }
+                return collected
+            }()
+            let bodyStr = String(decoding: bodyData, as: UTF8.self)
+            if url.contains("/multimodal-generation/generation") {
+                if bodyStr.contains("data:audio/wav;base64,") && bodyStr.contains("qwen3-asr-flash") {
+                    sawDashScopeWAV = true
+                }
+                let data = #"{"output":{"choices":[{"message":{"content":[{"text":"改成13"}]}}]},"usage":{"input_tokens":80,"output_tokens":4,"total_tokens":84}}"#.data(using: .utf8)!
+                return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
+            }
+            if url.contains("/compatible-mode/v1/chat/completions") {
+                if bodyStr.contains("qwen-turbo") && bodyStr.contains("<selected_text>\\n12\\n</selected_text>") {
+                    sawDashScopeEditLLM = true
+                }
+                let data = #"{"choices":[{"message":{"content":"13"}}],"usage":{"prompt_tokens":120,"completion_tokens":2,"total_tokens":122}}"#.data(using: .utf8)!
+                return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, data)
+            }
+            throw URLError(.badURL)
+        }
+
+        var pcm = Data(count: 8_000 * 2)
+        pcm.withUnsafeMutableBytes { raw in
+            let samples = raw.bindMemory(to: Int16.self)
+            for i in 0..<samples.count {
+                samples[i] = Int16(2400).littleEndian
+            }
+        }
+
+        var settings = VoketSettings.defaultSettings()
+        settings.applyPreset(.dashscopeLiveStream)
+
+        let outcome = try await pipeline.process(
+            pcmData: pcm,
+            settings: settings,
+            keys: ResolvedAPIKeys(asrKey: "sk-dash-mock", cleanupKey: "sk-dash-mock"),
+            selectedTextForEdit: "12"
+        )
+        XCTAssertTrue(sawDashScopeWAV)
+        XCTAssertTrue(sawDashScopeEditLLM)
+        XCTAssertEqual(outcome.rawTranscript, "改成13")
+        XCTAssertEqual(outcome.finalText, "13")
+        XCTAssertEqual(outcome.usage?.totalTokens, 206)
+    }
+
     // MARK: - Gemini Live Transcribe 1 WebSocket Wire Protocol & Speak-to-Edit `sourceText`
 
     func testGeminiLiveWebSocketWireFramesAndSourceText() throws {
