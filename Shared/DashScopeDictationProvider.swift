@@ -87,41 +87,43 @@ extension CloudDictationClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("disable", forHTTPHeaderField: "X-DashScope-SSE")
 
-        var messages: [[String: Any]] = []
-        if !vocabulary.isEmpty {
+        request.httpBody = try autoreleasepool {
+            var messages: [[String: Any]] = []
+            if !vocabulary.isEmpty {
+                messages.append([
+                    "role": "system",
+                    "content": [
+                        ["text": vocabulary.prefix(200).joined(separator: " ")],
+                    ],
+                ])
+            }
             messages.append([
-                "role": "system",
+                "role": "user",
                 "content": [
-                    ["text": vocabulary.prefix(200).joined(separator: " ")],
+                    ["audio": "data:\(mimeType);base64,\(audioData.base64EncodedString())"],
                 ],
             ])
-        }
-        messages.append([
-            "role": "user",
-            "content": [
-                ["audio": "data:\(mimeType);base64,\(audioData.base64EncodedString())"],
-            ],
-        ])
 
-        var asrOptions: [String: Any] = [
-            "enable_itn": true,
-        ]
-        let lang = languageHint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !lang.isEmpty, lang != "auto" {
-            asrOptions["language"] = lang.components(separatedBy: "-").first ?? lang
-        }
+            var asrOptions: [String: Any] = [
+                "enable_itn": true,
+            ]
+            let lang = languageHint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !lang.isEmpty, lang != "auto" {
+                asrOptions["language"] = lang.components(separatedBy: "-").first ?? lang
+            }
 
-        let payload: [String: Any] = [
-            "model": model,
-            "input": [
-                "messages": messages,
-            ],
-            "parameters": [
-                "result_format": "message",
-                "asr_options": asrOptions,
-            ],
-        ]
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
+            let payload: [String: Any] = [
+                "model": model,
+                "input": [
+                    "messages": messages,
+                ],
+                "parameters": [
+                    "result_format": "message",
+                    "asr_options": asrOptions,
+                ],
+            ]
+            return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
+        }
         return request
     }
 

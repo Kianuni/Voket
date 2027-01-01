@@ -116,9 +116,13 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
     }
 
     private func prewarmStandby() {
+        let micGranted = AVAudioApplication.shared.recordPermission == .granted
+        if hasFullAccess && micGranted {
+            capture.prewarmEngine()
+        }
         coordinator.prewarmStandbyIfAllowed(
             hasFullAccess: hasFullAccess,
-            hasMicPermission: AVAudioApplication.shared.recordPermission == .granted
+            hasMicPermission: micGranted
         )
     }
 
@@ -218,6 +222,8 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             }
             if shouldAutoStart {
                 self.beginRecording()
+            } else if self.hasFullAccess && AVAudioApplication.shared.recordPermission == .granted {
+                self.capture.prewarmEngine()
             }
         }
 
@@ -365,7 +371,6 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             return
         }
 
-        impactLight.impactOccurred()
         insideWaveformView.reset()
         haloRingView.transform = .identity
 
@@ -374,7 +379,9 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                 selectedText: currentSelectedText(),
                 targetKeyboardTypeRawValue: textDocumentProxy.keyboardType?.rawValue
             )
+            // Kick off JS RemoteIO mic start immediately before triggering haptic IPC
             capture.start()
+            impactLight.impactOccurred()
         } catch {
             notificationHaptic.notificationOccurred(.error)
             updateUI(statusMessage: error.localizedDescription, isError: true, animated: false)

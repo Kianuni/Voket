@@ -51,28 +51,30 @@ extension CloudDictationClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
 
-        var payload: [String: Any] = [
-            "model": model,
-            "system_instruction": systemPrompt,
-            "store": false,
-            "input": [
-                [
-                    "type": "text",
-                    "text": "请听这段语音并严格按系统指令直接输出整理后的纯文本。如果只有静音或无意义噪音，输出空字符串。",
+        request.httpBody = try autoreleasepool {
+            var payload: [String: Any] = [
+                "model": model,
+                "system_instruction": systemPrompt,
+                "store": false,
+                "input": [
+                    [
+                        "type": "text",
+                        "text": "请听这段语音并严格按系统指令直接输出整理后的纯文本。如果只有静音或无意义噪音，输出空字符串。",
+                    ],
+                    [
+                        "type": "audio",
+                        "data": audioData.base64EncodedString(),
+                        "mime_type": mimeType,
+                    ],
                 ],
-                [
-                    "type": "audio",
-                    "data": audioData.base64EncodedString(),
-                    "mime_type": mimeType,
-                ],
-            ],
-        ]
-        if let thinkingLevel = preferredGeminiThinkingLevel(for: model) {
-            payload["generation_config"] = [
-                "thinking_level": thinkingLevel,
             ]
+            if let thinkingLevel = preferredGeminiThinkingLevel(for: model) {
+                payload["generation_config"] = [
+                    "thinking_level": thinkingLevel,
+                ]
+            }
+            return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
         }
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
         return request
     }
 
@@ -122,21 +124,23 @@ extension CloudDictationClient {
         // `gemini-transcribe-1` explicitly lists `audio/m4a` rather than `audio/mp4`
         let normalizedMime = (mimeType.lowercased() == "audio/mp4") ? "audio/m4a" : mimeType
 
-        let payload: [String: Any] = [
-            "model": model,
-            "store": false,
-            "input": [
-                [
-                    "type": "audio",
-                    "data": audioData.base64EncodedString(),
-                    "mime_type": normalizedMime,
+        request.httpBody = try autoreleasepool {
+            let payload: [String: Any] = [
+                "model": model,
+                "store": false,
+                "input": [
+                    [
+                        "type": "audio",
+                        "data": audioData.base64EncodedString(),
+                        "mime_type": normalizedMime,
+                    ],
                 ],
-            ],
-            "generation_config": [
-                "transcription_config": transcriptionConfig,
-            ],
-        ]
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
+                "generation_config": [
+                    "transcription_config": transcriptionConfig,
+                ],
+            ]
+            return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
+        }
         return request
     }
 

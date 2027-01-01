@@ -82,41 +82,43 @@ extension CloudDictationClient {
             request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         }
 
-        let b64 = wavData.base64EncodedString()
-        let audioPayload: [String: Any] = [
-            "data": useDataURI ? "data:audio/wav;base64,\(b64)" : b64,
-            "format": "wav",
-        ]
+        request.httpBody = try autoreleasepool {
+            let b64 = wavData.base64EncodedString()
+            let audioPayload: [String: Any] = [
+                "data": useDataURI ? "data:audio/wav;base64,\(b64)" : b64,
+                "format": "wav",
+            ]
 
-        var payload: [String: Any] = [
-            "model": model,
-            "temperature": 0.1,
-            "messages": [
-                [
-                    "role": "system",
-                    "content": systemPrompt,
-                ],
-                [
-                    "role": "user",
-                    "content": [
-                        [
-                            "type": "text",
-                            "text": "请听这段语音并直接输出整理后的纯文本。",
-                        ],
-                        [
-                            "type": "input_audio",
-                            "input_audio": audioPayload,
+            var payload: [String: Any] = [
+                "model": model,
+                "temperature": 0.1,
+                "messages": [
+                    [
+                        "role": "system",
+                        "content": systemPrompt,
+                    ],
+                    [
+                        "role": "user",
+                        "content": [
+                            [
+                                "type": "text",
+                                "text": "请听这段语音并直接输出整理后的纯文本。",
+                            ],
+                            [
+                                "type": "input_audio",
+                                "input_audio": audioPayload,
+                            ],
                         ],
                     ],
                 ],
-            ],
-        ]
-        if streamSSE {
-            payload["stream"] = true
-            payload["stream_options"] = ["include_usage": true]
-            payload["modalities"] = ["text"]
+            ]
+            if streamSSE {
+                payload["stream"] = true
+                payload["stream_options"] = ["include_usage": true]
+                payload["modalities"] = ["text"]
+            }
+            return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
         }
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
         return request
     }
 

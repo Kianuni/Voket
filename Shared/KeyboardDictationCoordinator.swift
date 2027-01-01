@@ -56,9 +56,9 @@ public final class KeyboardDictationCoordinator {
     public var onCompletion: ((CoordinatorCompletionEffect) -> Void)?
     public var insertionContextProvider: (() -> (hasWindow: Bool, isSecureTextEntry: Bool, currentKeyboardTypeRawValue: Int?))?
 
-    // Active recording & streaming state
-    private var pcmBuffer = Data()
-    private var inFlightPCMForCancelSave: Data?
+    // Active recording & streaming state (disk-spooled via PCMSpoolBuffer so heap PCM stays <= 16 KB)
+    private let pcmSpool = PCMSpoolBuffer()
+    private var inFlightSnapshotForCancelSave: MappedPCMSnapshot?
     private var inFlightEditSelectionForCancelSave: String?
     private var discardCurrentRecording = false
     public var pendingAutoStartAfterCaptureReady = false
@@ -224,10 +224,11 @@ public final class KeyboardDictationCoordinator {
     }
 
     public func handleMemoryWarning() {
-        inFlightPCMForCancelSave = nil
+        inFlightSnapshotForCancelSave?.cleanup()
+        inFlightSnapshotForCancelSave = nil
         tearDownStandbySession()
         if phase != .recording {
-            pcmBuffer.removeAll(keepingCapacity: false)
+            pcmSpool.discard()
         }
     }
 
@@ -275,7 +276,7 @@ public final class KeyboardDictationCoordinator {
         targetKeyboardTypeRawValue: Int?
     ) throws {
         pendingAutoStartAfterCaptureReady = false
-        pcmBuffer.removeAll(keepingCapacity: true)
+        pcmSpool.resetForNewRecording()
         discardCurrentRecording = false
         livePreviewText = ""
         activeSelectedTextForEdit = selectedText
@@ -342,8 +343,8 @@ public final class KeyboardDictationCoordinator {
             noteCaptureStarted()
         }
 
-        if pcmBuffer.count + chunk.count <= WAVEncoder.maxPCMBytes {
-            pcmBuffer.append(chunk)
+        if pcmSpool.totalByteCount + chunk.count <= WAVEncoder.maxPCMBytes {
+            pcmSpool.append(chunk)
         } else {
             onRequestStopCapture?(false)
             return
@@ -351,7 +352,7 @@ public final class KeyboardDictationCoordinator {
 
         liveSession?.appendPCM(chunk)
         onAudioLevelChanged?(rms)
-        onRecordingDurationChanged?(WAVEncoder.durationSeconds(pcmByteCount: pcmBuffer.count))
+        onRecordingDurationChanged?(WAVEncoder.durationSeconds(pcmByteCount: pcmSpool.totalByteCount))
     }
 
     public func noteStopInitiated() {
@@ -368,11 +369,9 @@ public final class KeyboardDictationCoordinator {
     }
 
     public func handleCaptureEnded(_ reason: CaptureEndKind) {
-        let captured = pcmBuffer
-        pcmBuffer.removeAll(keepingCapacity: false)
-
         if discardCurrentRecording {
             discardCurrentRecording = false
+            pcmSpool.discard()
             liveSession?.cancel()
             liveSession = nil
             livePreviewText = ""
@@ -383,6 +382,8 @@ public final class KeyboardDictationCoordinator {
             return
         }
 
+        let captured = pcmSpool.finalizeMappedSnapshot()
+
         if stopInitiatedAt == nil {
             stopInitiatedAt = .now
         }
@@ -390,12 +391,13 @@ public final class KeyboardDictationCoordinator {
         if let activeLive = liveSession {
             switch reason {
             case .stoppedByUser:
-                finalizeLiveSession(activeLive, capturedPCM: captured)
+                finalizeLiveSession(activeLive, captured: captured)
             case .interrupted(let detail):
                 coordLog.warning("capture interrupted during live stream: \(detail, privacy: .public)")
-                if !livePreviewText.isEmpty || WAVEncoder.hasAudibleSpeech(captured, minDurationSeconds: 0.40) {
-                    finalizeLiveSession(activeLive, capturedPCM: captured)
+                if !livePreviewText.isEmpty || WAVEncoder.hasAudibleSpeech(captured.data, minDurationSeconds: 0.40) {
+                    finalizeLiveSession(activeLive, captured: captured)
                 } else {
+                    captured.cleanup()
                     activeLive.cancel()
                     liveSession = nil
                     activeSelectedTextForEdit = nil
@@ -404,6 +406,7 @@ public final class KeyboardDictationCoordinator {
                 }
             case .failed(let detail):
                 coordLog.error("capture failed during live stream: \(detail, privacy: .public)")
+                captured.cleanup()
                 activeLive.cancel()
                 liveSession = nil
                 activeSelectedTextForEdit = nil
@@ -418,15 +421,17 @@ public final class KeyboardDictationCoordinator {
             submitPCM(captured)
         case .interrupted(let detail):
             coordLog.warning("capture interrupted: \(detail, privacy: .public)")
-            if WAVEncoder.hasAudibleSpeech(captured, minDurationSeconds: 0.40) {
+            if WAVEncoder.hasAudibleSpeech(captured.data, minDurationSeconds: 0.40) {
                 submitPCM(captured)
             } else {
+                captured.cleanup()
                 activeSelectedTextForEdit = nil
                 phase = .idle
                 onCompletion?(.statusNotice(message: "录音被中断（\(detail)）", isError: true, autoDismissAfter: nil))
             }
         case .failed(let detail):
             coordLog.error("capture failed: \(detail, privacy: .public)")
+            captured.cleanup()
             activeSelectedTextForEdit = nil
             phase = .idle
             onCompletion?(.statusNotice(message: "麦克风启动失败：\(detail)", isError: true, autoDismissAfter: nil))
@@ -434,9 +439,9 @@ public final class KeyboardDictationCoordinator {
     }
 
     public func cancelInFlightProcessing() {
-        let pendingPCM = inFlightPCMForCancelSave
+        let pendingSnapshot = inFlightSnapshotForCancelSave
         let pendingEdit = inFlightEditSelectionForCancelSave
-        inFlightPCMForCancelSave = nil
+        inFlightSnapshotForCancelSave = nil
         inFlightEditSelectionForCancelSave = nil
 
         processingTask?.cancel()
@@ -449,8 +454,9 @@ public final class KeyboardDictationCoordinator {
         recordingTargetKeyboardTypeRawValue = nil
         phase = .idle
 
-        if let pendingPCM,
-           let meta = failedVault.save(pcmData: pendingPCM, selectedTextForEdit: pendingEdit, errorSummary: "用户手动暂停") {
+        defer { pendingSnapshot?.cleanup() }
+        if let pendingSnapshot,
+           let meta = failedVault.save(pcmData: pendingSnapshot.data, selectedTextForEdit: pendingEdit, errorSummary: "用户手动暂停") {
             let secs = max(1, Int(meta.audioSeconds.rounded()))
             onCompletion?(.statusNotice(message: "↻ 已暂停（\(secs)s 录音已保留）· 点此重试", isError: true, autoDismissAfter: nil))
         } else {
@@ -473,7 +479,7 @@ public final class KeyboardDictationCoordinator {
         stopInitiatedAt = .now
         recordingTargetKeyboardTypeRawValue = targetKeyboardTypeRawValue
         let editSelection = snapshot.meta.selectedTextForEdit ?? fallbackSelectedText
-        submitPCM(snapshot.pcmData, explicitEditSelection: editSelection)
+        submitPCM(MappedPCMSnapshot(data: snapshot.pcmData), explicitEditSelection: editSelection)
         return true
     }
 
@@ -535,11 +541,12 @@ public final class KeyboardDictationCoordinator {
         return (allowed, ctx.hasWindow)
     }
 
-    private func submitPCM(_ pcm: Data, explicitEditSelection: String? = nil, isAutoFallback: Bool = false) {
+    private func submitPCM(_ captured: MappedPCMSnapshot, explicitEditSelection: String? = nil, isAutoFallback: Bool = false) {
         let editSelection = explicitEditSelection ?? activeSelectedTextForEdit
         activeSelectedTextForEdit = nil
 
-        guard WAVEncoder.hasAudibleSpeech(pcm) else {
+        guard WAVEncoder.hasAudibleSpeech(captured.data) else {
+            captured.cleanup()
             phase = .idle
             onCompletion?(.statusNotice(message: "未检测到人声", isError: false, autoDismissAfter: 2.2))
             return
@@ -548,7 +555,7 @@ public final class KeyboardDictationCoordinator {
         let settings = reloadActiveSettings()
         let keys = configStore.resolvedAPIKeys(for: settings)
 
-        inFlightPCMForCancelSave = pcm
+        inFlightSnapshotForCancelSave = captured
         inFlightEditSelectionForCancelSave = editSelection
         phase = .processing
 
@@ -567,10 +574,13 @@ public final class KeyboardDictationCoordinator {
 
         processingTask?.cancel()
         processingTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self else {
+                captured.cleanup()
+                return
+            }
             do {
                 let outcome = try await self.pipeline.process(
-                    pcmData: pcm,
+                    pcmData: captured.data,
                     settings: settings,
                     keys: keys,
                     selectedTextForEdit: editSelection,
@@ -578,8 +588,9 @@ public final class KeyboardDictationCoordinator {
                     stopInitiatedAt: releaseInstant
                 )
                 guard !Task.isCancelled else { return }
-                self.inFlightPCMForCancelSave = nil
+                self.inFlightSnapshotForCancelSave = nil
                 self.inFlightEditSelectionForCancelSave = nil
+                captured.cleanup()
                 self.completeUnaryOutcome(
                     outcome,
                     settings: settings,
@@ -588,19 +599,23 @@ public final class KeyboardDictationCoordinator {
                     releaseInstant: releaseInstant
                 )
             } catch is CancellationError {
-                self.inFlightPCMForCancelSave = nil
+                if self.inFlightSnapshotForCancelSave != nil {
+                    self.inFlightSnapshotForCancelSave = nil
+                    captured.cleanup()
+                }
                 self.inFlightEditSelectionForCancelSave = nil
                 self.phase = .idle
                 self.onCompletion?(.cancelledToIdle)
             } catch {
                 guard !Task.isCancelled else { return }
-                self.inFlightPCMForCancelSave = nil
+                self.inFlightSnapshotForCancelSave = nil
                 self.inFlightEditSelectionForCancelSave = nil
                 self.stashFailedRecordingAndNotify(
-                    pcm: pcm,
+                    pcm: captured.data,
                     editSelection: editSelection,
                     errorMessage: error.localizedDescription
                 )
+                captured.cleanup()
             }
         }
     }
@@ -645,20 +660,21 @@ public final class KeyboardDictationCoordinator {
         )
     }
 
-    private func finalizeLiveSession(_ live: any RealtimeTranscribeSessionProtocol, capturedPCM: Data) {
+    private func finalizeLiveSession(_ live: any RealtimeTranscribeSessionProtocol, captured: MappedPCMSnapshot) {
         let settings = activeSettings
         let editSelection = activeSelectedTextForEdit
         let wasEdit = (editSelection != nil)
         let sessionToken = activeDictationToken ?? UUID()
         activeDictationToken = sessionToken
         activeSelectedTextForEdit = nil
-        let audioSeconds = WAVEncoder.durationSeconds(pcmByteCount: capturedPCM.count)
+        let audioSeconds = WAVEncoder.durationSeconds(pcmByteCount: captured.data.count)
         let priorSocketError = liveSessionEncounteredError
         liveSessionEncounteredError = nil
         let releaseInstant = stopInitiatedAt ?? .now
         let capturedMicMs = recordedMicStartupMs
 
-        guard !livePreviewText.isEmpty || WAVEncoder.hasAudibleSpeech(capturedPCM) else {
+        guard !livePreviewText.isEmpty || WAVEncoder.hasAudibleSpeech(captured.data) else {
+            captured.cleanup()
             live.cancel()
             liveSession = nil
             phase = .idle
@@ -666,15 +682,15 @@ public final class KeyboardDictationCoordinator {
             return
         }
 
-        if priorSocketError != nil, WAVEncoder.hasAudibleSpeech(capturedPCM) {
+        if priorSocketError != nil, WAVEncoder.hasAudibleSpeech(captured.data) {
             live.cancel()
             liveSession = nil
             livePreviewText = ""
-            submitPCM(capturedPCM, explicitEditSelection: editSelection, isAutoFallback: true)
+            submitPCM(captured, explicitEditSelection: editSelection, isAutoFallback: true)
             return
         }
 
-        inFlightPCMForCancelSave = capturedPCM
+        inFlightSnapshotForCancelSave = captured
         inFlightEditSelectionForCancelSave = editSelection
         phase = .processing
         if livePreviewText.isEmpty {
@@ -685,13 +701,19 @@ public final class KeyboardDictationCoordinator {
 
         processingTask?.cancel()
         processingTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self else {
+                captured.cleanup()
+                return
+            }
             let result: LiveTranscribeResult
             do {
                 result = try await live.finishAudioAndAwaitFinal(timeoutSeconds: 3.2)
             } catch is CancellationError {
                 self.liveSession = nil
-                self.inFlightPCMForCancelSave = nil
+                if self.inFlightSnapshotForCancelSave != nil {
+                    self.inFlightSnapshotForCancelSave = nil
+                    captured.cleanup()
+                }
                 self.inFlightEditSelectionForCancelSave = nil
                 self.phase = .idle
                 self.livePreviewText = ""
@@ -700,12 +722,13 @@ public final class KeyboardDictationCoordinator {
             } catch {
                 guard !Task.isCancelled else { return }
                 self.liveSession = nil
-                self.inFlightPCMForCancelSave = nil
+                self.inFlightSnapshotForCancelSave = nil
                 self.inFlightEditSelectionForCancelSave = nil
                 self.livePreviewText = ""
-                if WAVEncoder.hasAudibleSpeech(capturedPCM) {
-                    self.submitPCM(capturedPCM, explicitEditSelection: editSelection, isAutoFallback: true)
+                if WAVEncoder.hasAudibleSpeech(captured.data) {
+                    self.submitPCM(captured, explicitEditSelection: editSelection, isAutoFallback: true)
                 } else {
+                    captured.cleanup()
                     self.phase = .idle
                     self.onCompletion?(.statusNotice(message: error.localizedDescription, isError: true, autoDismissAfter: nil))
                 }
@@ -745,7 +768,10 @@ public final class KeyboardDictationCoordinator {
                     totalUsage = TokenUsage.combine(result.usage, edited.usage)
                 } catch is CancellationError {
                     self.liveSession = nil
-                    self.inFlightPCMForCancelSave = nil
+                    if self.inFlightSnapshotForCancelSave != nil {
+                        self.inFlightSnapshotForCancelSave = nil
+                        captured.cleanup()
+                    }
                     self.inFlightEditSelectionForCancelSave = nil
                     self.phase = .idle
                     self.livePreviewText = ""
@@ -755,7 +781,7 @@ public final class KeyboardDictationCoordinator {
                     guard !Task.isCancelled else { return }
                     let failedEditMs = GeminiLiveTranscribeSession.elapsedMs(since: editStart)
                     self.liveSession = nil
-                    self.inFlightPCMForCancelSave = nil
+                    self.inFlightSnapshotForCancelSave = nil
                     self.inFlightEditSelectionForCancelSave = nil
                     self.livePreviewText = ""
                     self.historyStore.append(
@@ -771,20 +797,24 @@ public final class KeyboardDictationCoordinator {
                         )
                     )
                     self.stashFailedRecordingAndNotify(
-                        pcm: capturedPCM,
+                        pcm: captured.data,
                         editSelection: editSelection,
                         errorMessage: error.localizedDescription
                     )
+                    captured.cleanup()
                     return
                 }
             }
 
             let truePostStopMs = GeminiLiveTranscribeSession.elapsedMs(since: releaseInstant)
             let capturedFirstPartialMs = self.recordedFirstPartialMs
+            // Sample physical memory right at peak finalize BEFORE releasing the spool file or spawning the next standby socket
+            let peakSessionMemoryMB = ProcessMemorySampler.currentPhysicalFootprintMB()
 
             self.liveSession = nil
-            self.inFlightPCMForCancelSave = nil
+            self.inFlightSnapshotForCancelSave = nil
             self.inFlightEditSelectionForCancelSave = nil
+            captured.cleanup()
             self.phase = .idle
             self.failedVault.clear()
             self.livePreviewText = ""
@@ -793,6 +823,41 @@ public final class KeyboardDictationCoordinator {
             let safety = self.canInsertResult(for: sessionToken)
             self.activeDictationToken = nil
             self.recordingTargetKeyboardTypeRawValue = nil
+
+            let liveCost = ModelPricingEstimator.estimate(
+                asrProvider: settings.asrProvider,
+                asrBaseURL: settings.asrBaseURL,
+                asrModel: settings.asrModel,
+                audioSeconds: audioSeconds,
+                asrUsage: result.usage,
+                outputCharCount: finalText.count,
+                cleanupProvider: editUsage != nil ? settings.effectiveCleanupProvider : nil,
+                cleanupBaseURL: editUsage != nil ? settings.effectiveCleanupBaseURL : nil,
+                cleanupModel: editUsage != nil ? CloudDictationPipeline.resolvedSpeakToEditModel(for: settings) : nil,
+                cleanupUsage: editUsage
+            )
+
+            let telemetry = DictationTelemetry(
+                micStartupMs: capturedMicMs,
+                firstPartialMs: capturedFirstPartialMs,
+                postStopMs: truePostStopMs,
+                residentMemoryMB: peakSessionMemoryMB
+            )
+
+            self.historyStore.append(
+                DictationHistoryEntry(
+                    providerSummary: settings.shortStatusBadge,
+                    audioSeconds: audioSeconds,
+                    asrMs: result.postStopMs,
+                    cleanupMs: editMs,
+                    totalMs: truePostStopMs,
+                    rawTranscript: rawCommandText,
+                    finalText: finalText,
+                    usage: totalUsage,
+                    cost: liveCost,
+                    telemetry: telemetry
+                )
+            )
 
             if !safety.allowed {
                 self.onCompletion?(.blockedByTargetSwitch(showNoticeIfVisible: safety.hasWindow && !finalText.isEmpty))
@@ -816,40 +881,6 @@ public final class KeyboardDictationCoordinator {
                     )
                 )
             }
-
-            let liveCost = ModelPricingEstimator.estimate(
-                asrProvider: settings.asrProvider,
-                asrBaseURL: settings.asrBaseURL,
-                asrModel: settings.asrModel,
-                audioSeconds: audioSeconds,
-                asrUsage: result.usage,
-                outputCharCount: finalText.count,
-                cleanupProvider: editUsage != nil ? settings.effectiveCleanupProvider : nil,
-                cleanupBaseURL: editUsage != nil ? settings.effectiveCleanupBaseURL : nil,
-                cleanupModel: editUsage != nil ? CloudDictationPipeline.resolvedSpeakToEditModel(for: settings) : nil,
-                cleanupUsage: editUsage
-            )
-
-            let telemetry = DictationTelemetry(
-                micStartupMs: capturedMicMs,
-                firstPartialMs: capturedFirstPartialMs,
-                postStopMs: truePostStopMs
-            )
-
-            self.historyStore.append(
-                DictationHistoryEntry(
-                    providerSummary: settings.shortStatusBadge,
-                    audioSeconds: audioSeconds,
-                    asrMs: result.postStopMs,
-                    cleanupMs: editMs,
-                    totalMs: truePostStopMs,
-                    rawTranscript: rawCommandText,
-                    finalText: finalText,
-                    usage: totalUsage,
-                    cost: liveCost,
-                    telemetry: telemetry
-                )
-            )
         }
     }
 

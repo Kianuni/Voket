@@ -95,7 +95,9 @@ public enum WAVEncoder {
         guard startByte < endByte, endByte <= pcmData.count else {
             return pcmData
         }
-        return pcmData.subdata(in: startByte..<endByte)
+        // Zero-copy slice over the underlying buffer (preserves clean `mmap` backing pages without heap malloc).
+        let baseStart = pcmData.startIndex
+        return pcmData[(baseStart + startByte)..<(baseStart + endByte)]
     }
 
     /// Encodes 16 kHz mono Int16 PCM into compact M4A (AAC-LC ~28 kbps) using Apple's hardware AudioToolbox encoder.
@@ -107,7 +109,7 @@ public enum WAVEncoder {
     ) -> Data? {
         let alignedLength = pcmData.count - (pcmData.count % bytesPerSample)
         guard alignedLength >= bytesPerSample * 160 else { return nil }
-        let payload = alignedLength == pcmData.count ? pcmData : Data(pcmData.prefix(alignedLength))
+        let payload = alignedLength == pcmData.count ? pcmData : pcmData.prefix(alignedLength)
 
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("voket-\(UUID().uuidString).m4a")
@@ -182,16 +184,29 @@ public enum WAVEncoder {
             )
         }
 
-        let totalFrames = UInt32(payload.count / bytesPerSample)
+        let totalFrames = payload.count / bytesPerSample
+        let chunkFrames = 16_384 // Stream 32 KB (1.024s) at a time so CoreAudio converter never spikes heap RAM on 120s clips
         let writeStatus: OSStatus = payload.withUnsafeBytes { rawBuffer in
             guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-            let audioBuffer = AudioBuffer(
-                mNumberChannels: 1,
-                mDataByteSize: UInt32(payload.count),
-                mData: UnsafeMutableRawPointer(mutating: baseAddress)
-            )
-            var bufferList = AudioBufferList(mNumberBuffers: 1, mBuffers: audioBuffer)
-            return ExtAudioFileWrite(audioFile, totalFrames, &bufferList)
+            var frameOffset = 0
+            while frameOffset < totalFrames {
+                let framesThisChunk = min(chunkFrames, totalFrames - frameOffset)
+                let byteOffset = frameOffset * bytesPerSample
+                let byteCount = framesThisChunk * bytesPerSample
+                let chunkPtr = UnsafeMutableRawPointer(mutating: baseAddress.advanced(by: byteOffset))
+                let audioBuffer = AudioBuffer(
+                    mNumberChannels: 1,
+                    mDataByteSize: UInt32(byteCount),
+                    mData: chunkPtr
+                )
+                var bufferList = AudioBufferList(mNumberBuffers: 1, mBuffers: audioBuffer)
+                let status = ExtAudioFileWrite(audioFile, UInt32(framesThisChunk), &bufferList)
+                if status != noErr {
+                    return status
+                }
+                frameOffset += framesThisChunk
+            }
+            return noErr
         }
 
         let disposeStatus = ExtAudioFileDispose(audioFile)
