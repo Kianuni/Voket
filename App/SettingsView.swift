@@ -672,14 +672,21 @@ struct SettingsView: View {
 
     private func toolsAndSystemCard(vm: Bindable<SettingsViewModel>) -> some View {
         let vocabDetail = self.vm.settings.parsedVocabularyDetail
+        let snippetCount = self.vm.settings.voiceSnippets.count
         let vocabSubtitle: String = {
-            if vocabDetail.isEmpty {
+            if vocabDetail.isEmpty && snippetCount == 0 {
                 return VoketL10n.tr("app.tools.vocab_empty")
             }
-            if vocabDetail.mappings.isEmpty {
-                return VoketL10n.tr("app.tools.vocab_terms_only", vocabDetail.asrTerms.count)
+            if vocabDetail.isEmpty {
+                return VoketL10n.tr("app.tools.vocab_snippets_only", snippetCount)
             }
-            return VoketL10n.tr("app.tools.vocab_terms_and_maps", vocabDetail.asrTerms.count, vocabDetail.mappings.count)
+            let base: String = vocabDetail.mappings.isEmpty
+                ? VoketL10n.tr("app.tools.vocab_terms_only", vocabDetail.asrTerms.count)
+                : VoketL10n.tr("app.tools.vocab_terms_and_maps", vocabDetail.asrTerms.count, vocabDetail.mappings.count)
+            if snippetCount > 0 {
+                return VoketL10n.tr("app.tools.vocab_with_snippets", base, snippetCount)
+            }
+            return base
         }()
 
         let totals = self.vm.historyTotals

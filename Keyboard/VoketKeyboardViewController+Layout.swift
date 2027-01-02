@@ -462,8 +462,39 @@ extension VoketKeyboardViewController {
         )
     }
 
+    func renderLivePreview() {
+        guard activeDragZone == .none && !isCancellingUndoRevise && !isTrackpadMode else { return }
+        livePreviewLabel.numberOfLines = 2
+        livePreviewLabel.textAlignment = .left
+        livePreviewLabel.lineBreakMode = .byTruncatingHead
+
+        if !savedLivePreviewIsPlaceholder,
+           let segments = savedLivePreviewSegments,
+           !segments.tentative.isEmpty {
+            let result = NSMutableAttributedString()
+            let font = UIFont.systemFont(ofSize: 13.5, weight: .regular)
+            if !segments.stable.isEmpty {
+                result.append(NSAttributedString(string: segments.stable, attributes: [
+                    .font: font,
+                    .foregroundColor: UIColor.label,
+                ]))
+            }
+            result.append(NSAttributedString(string: segments.tentative, attributes: [
+                .font: font,
+                .foregroundColor: mutedCaptionColor,
+            ]))
+            livePreviewLabel.attributedText = result
+            return
+        }
+
+        livePreviewLabel.attributedText = nil
+        livePreviewLabel.text = savedLivePreviewText
+        livePreviewLabel.textColor = savedLivePreviewIsPlaceholder ? mutedCaptionColor : .label
+    }
+
     func updateIdleHint() {
         guard coordinator.phase == .idle else { return }
+        coordinator.clearPendingRawRestore()
         let settings = coordinator.activeSettings
         if !hasFullAccess {
             updateUI(statusMessage: VoketL10n.tr("keyboard.error.full_access"), isError: true, animated: false)
@@ -515,7 +546,13 @@ extension VoketKeyboardViewController {
             transientCaptionTimer = nil
             topCaptionLabel.text = statusMessage
             isShowingErrorCaption = isError && !statusMessage.isEmpty
-            topCaptionLabel.textColor = isShowingErrorCaption ? .systemRed : mutedCaptionColor
+            if isShowingErrorCaption {
+                topCaptionLabel.textColor = .systemRed
+            } else if coordinator.pendingRawRestore != nil {
+                topCaptionLabel.textColor = .label
+            } else {
+                topCaptionLabel.textColor = mutedCaptionColor
+            }
 
             if let delay = autoDismissAfter, !statusMessage.isEmpty, !isError {
                 transientCaptionTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in

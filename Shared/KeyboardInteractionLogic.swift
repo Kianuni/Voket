@@ -316,6 +316,44 @@ public enum DictationStatusFormatter {
         }
         return "\(timeStr)\(tokSuffix)"
     }
+
+    public static func snippetCompletionMessage(waitSec: Double) -> String {
+        let timeStr = String(format: "%.2fs", waitSec)
+        return VoketL10n.tr("keyboard.complete.snippet", timeStr)
+    }
+
+    public static func useRawHintMessage(waitSec: Double) -> String {
+        let timeStr = String(format: "%.2fs", waitSec)
+        return VoketL10n.tr("keyboard.complete.use_raw_hint", timeStr)
+    }
+}
+
+// MARK: - Local Voice Snippet Exact-Utterance Matcher
+
+public enum VoiceSnippetMatcher {
+    private static let trailingPunctuation = CharacterSet.whitespacesAndNewlines
+        .union(CharacterSet(charactersIn: "。.,!！?？;；:：、\"'“”‘’"))
+
+    /// Trims outer whitespace and trailing sentence punctuation, and lowercases ASCII for deterministic matching.
+    public static func normalize(_ text: String) -> String {
+        var result = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        while let last = result.unicodeScalars.last, trailingPunctuation.contains(last) {
+            result.unicodeScalars.removeLast()
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// Expands a snippet ONLY when the entire normalized utterance matches a saved trigger (never substrings).
+    public static func match(utterance: String, in snippets: [VoiceSnippet]) -> VoiceSnippet? {
+        guard !snippets.isEmpty else { return nil }
+        let normalizedUtterance = normalize(utterance)
+        guard !normalizedUtterance.isEmpty else { return nil }
+        return snippets.first { snippet in
+            guard !snippet.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+            let normalizedTrigger = normalize(snippet.trigger)
+            return !normalizedTrigger.isEmpty && normalizedTrigger == normalizedUtterance
+        }
+    }
 }
 
 // MARK: - Proactive Jetsam Memory Watchdog & Long-Recording Warning

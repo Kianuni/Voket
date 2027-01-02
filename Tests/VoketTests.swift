@@ -2243,11 +2243,406 @@ final class VoketTests: XCTestCase {
         let dashRes = try await dash.finishAudioAndAwaitFinal(timeoutSeconds: 0.5)
         XCTAssertEqual(dashRes.finalText, "百炼整句。")
     }
+
+    // MARK: - DashScope Mobile Tuning, Two-Tone Live Preview, Voice Snippets & Two-Stage Raw Restore
+
+    func testDashScopeMobileVADSmoothPromptAndLanguageHints() throws {
+        // 1. qwen-audio-4 with SMART enabled + explicit language -> near_meeting_16k + smooth_prompt + language_hints (no smooth_level)
+        let qwen4SmartJSON = try DashScopeLiveTranscribeSession.makeInferenceRunTaskPayload(
+            model: "qwen-audio-4-asr-streaming",
+            taskID: "t1",
+            vocabulary: ["Voket"],
+            disfluencyRemoval: true,
+            languageHint: "zh"
+        )
+        let qwen4SmartObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(qwen4SmartJSON.utf8)) as? [String: Any])
+        let qwen4SmartPayload = try XCTUnwrap(qwen4SmartObj["payload"] as? [String: Any])
+        let qwen4SmartParams = try XCTUnwrap(qwen4SmartPayload["parameters"] as? [String: Any])
+        XCTAssertEqual(qwen4SmartParams["vad_model"] as? String, "near_meeting_16k")
+        XCTAssertEqual(qwen4SmartParams["disfluency_removal_enabled"] as? Bool, true)
+        XCTAssertEqual(qwen4SmartParams["smooth_prompt"] as? String, DashScopeLiveTranscribeSession.defaultSmoothPrompt)
+        XCTAssertNil(qwen4SmartParams["smooth_level"])
+        XCTAssertEqual(qwen4SmartParams["language_hints"] as? [String], ["zh"])
+
+        // 2. qwen-audio-4 with SMART disabled + auto language -> keeps near_meeting_16k, omits smooth_prompt & language_hints
+        let qwen4RawJSON = try DashScopeLiveTranscribeSession.makeInferenceRunTaskPayload(
+            model: "qwen-audio-4-asr-streaming",
+            taskID: "t2",
+            vocabulary: [],
+            disfluencyRemoval: false,
+            languageHint: ""
+        )
+        let qwen4RawParams = try XCTUnwrap((try XCTUnwrap(JSONSerialization.jsonObject(with: Data(qwen4RawJSON.utf8)) as? [String: Any])["payload"] as? [String: Any])?["parameters"] as? [String: Any])
+        XCTAssertEqual(qwen4RawParams["vad_model"] as? String, "near_meeting_16k")
+        XCTAssertEqual(qwen4RawParams["disfluency_removal_enabled"] as? Bool, false)
+        XCTAssertNil(qwen4RawParams["smooth_prompt"])
+        XCTAssertNil(qwen4RawParams["language_hints"])
+
+        // 3. qwen-audio-3.1-asr-flash-streaming -> gets near_meeting_16k, omits smooth_prompt (4.0-only)
+        let qwen31JSON = try DashScopeLiveTranscribeSession.makeInferenceRunTaskPayload(
+            model: "qwen-audio-3.1-asr-flash-streaming",
+            taskID: "t3",
+            vocabulary: [],
+            disfluencyRemoval: true,
+            languageHint: "en"
+        )
+        let qwen31Params = try XCTUnwrap((try XCTUnwrap(JSONSerialization.jsonObject(with: Data(qwen31JSON.utf8)) as? [String: Any])["payload"] as? [String: Any])?["parameters"] as? [String: Any])
+        XCTAssertEqual(qwen31Params["vad_model"] as? String, "near_meeting_16k")
+        XCTAssertNil(qwen31Params["smooth_prompt"])
+        XCTAssertEqual(qwen31Params["language_hints"] as? [String], ["en"])
+
+        // 4. paraformer-realtime-v2 -> omits both vad_model and smooth_prompt
+        let paraformerJSON = try DashScopeLiveTranscribeSession.makeInferenceRunTaskPayload(
+            model: "paraformer-realtime-v2",
+            taskID: "t4",
+            vocabulary: [],
+            disfluencyRemoval: true,
+            languageHint: "auto"
+        )
+        let paraformerParams = try XCTUnwrap((try XCTUnwrap(JSONSerialization.jsonObject(with: Data(paraformerJSON.utf8)) as? [String: Any])["payload"] as? [String: Any])?["parameters"] as? [String: Any])
+        XCTAssertNil(paraformerParams["vad_model"])
+        XCTAssertNil(paraformerParams["smooth_prompt"])
+        XCTAssertNil(paraformerParams["language_hints"])
+    }
+
+    func testLivePreviewTwoToneSegmentsForGeminiAndDashScope() {
+        // 1. Pure LivePreviewSegments.split boundary handling
+        XCTAssertEqual(
+            LivePreviewSegments.split(stable: "明天开会", tentative: "明天开会，下午两点"),
+            LivePreviewSegments(stable: "明天开会", tentative: "，下午两点")
+        )
+        XCTAssertEqual(
+            LivePreviewSegments.split(stable: "Hello", tentative: "world"),
+            LivePreviewSegments(stable: "Hello", tentative: " world")
+        )
+        XCTAssertEqual(
+            LivePreviewSegments.split(stable: "今天不错", tentative: "不错"),
+            LivePreviewSegments(stable: "今天不错", tentative: "")
+        )
+
+        // 2. Real DashScopeLiveTranscribeSession emits stable vs tentative segments across sentences
+        let dash = DashScopeLiveTranscribeSession()
+        let dashRecorded = OSAllocatedUnfairLock(initialState: [LivePreviewSegments]())
+        dash.onPreviewSegmentsChanged = { seg in
+            dashRecorded.withLock { $0.append(seg) }
+        }
+        dash.handleIncomingData(Data(#"{"header":{"event":"result-generated"},"payload":{"output":{"sentence":{"sentence_id":1,"text":"明天","sentence_end":false}}}}"#.utf8))
+        dash.handleIncomingData(Data(#"{"header":{"event":"result-generated"},"payload":{"output":{"sentence":{"sentence_id":1,"text":"明天开会。","sentence_end":true}}}}"#.utf8))
+        dash.handleIncomingData(Data(#"{"header":{"event":"result-generated"},"payload":{"output":{"sentence":{"sentence_id":2,"text":"下午两点","sentence_end":false}}}}"#.utf8))
+        dash.handleIncomingData(Data(#"{"header":{"event":"task-finished"}}"#.utf8))
+        let dashSegs = dashRecorded.withLock { $0 }
+        XCTAssertEqual(dashSegs, [
+            LivePreviewSegments(stable: "", tentative: "明天"),
+            LivePreviewSegments(stable: "明天开会。", tentative: ""),
+            LivePreviewSegments(stable: "明天开会。", tentative: "下午两点"),
+            LivePreviewSegments(stable: "明天开会。下午两点", tentative: ""),
+        ])
+
+        // 3. Real GeminiLiveTranscribeSession emits tentative interim vs settled finalTranscript
+        let gemini = GeminiLiveTranscribeSession()
+        let geminiRecorded = OSAllocatedUnfairLock(initialState: [LivePreviewSegments]())
+        gemini.onPreviewSegmentsChanged = { seg in
+            geminiRecorded.withLock { $0.append(seg) }
+        }
+        gemini.handleIncomingData(Data(#"{"serverContent":{"interimInputTranscription":{"text":"hello"}}}"#.utf8))
+        gemini.handleIncomingData(Data(#"{"serverContent":{"inputTranscription":{"text":"Hello world."}}}"#.utf8))
+        gemini.handleIncomingData(Data(#"{"serverContent":{"interimInputTranscription":{"text":"next"}}}"#.utf8))
+        let geminiSegs = geminiRecorded.withLock { $0 }
+        XCTAssertEqual(geminiSegs, [
+            LivePreviewSegments(stable: "", tentative: "hello"),
+            LivePreviewSegments(stable: "Hello world.", tentative: ""),
+            LivePreviewSegments(stable: "Hello world.", tentative: " next"),
+        ])
+    }
+
+    func testVoiceSnippetMatcherVocabularyAndStandbyFingerprint() throws {
+        let snippets = [
+            VoiceSnippet(trigger: "我的邮箱", content: "hi@example.com"),
+            VoiceSnippet(trigger: "My Address", content: "No. 1 Park Road"),
+            VoiceSnippet(trigger: "空白内容", content: "   "),
+        ]
+        XCTAssertEqual(VoiceSnippetMatcher.match(utterance: "  我的邮箱。 ", in: snippets)?.content, "hi@example.com")
+        XCTAssertEqual(VoiceSnippetMatcher.match(utterance: "my address!", in: snippets)?.content, "No. 1 Park Road")
+        // Substrings MUST never match
+        XCTAssertNil(VoiceSnippetMatcher.match(utterance: "请发到我的邮箱吧", in: snippets))
+        XCTAssertNil(VoiceSnippetMatcher.match(utterance: "空白内容", in: snippets))
+
+        var s1 = VoketSettings.defaultSettings()
+        s1.customVocabularyText = "Voket\n我的邮箱"
+        s1.voiceSnippets = snippets
+        // Snippet triggers enter ASR hotwords (case-insensitive deduped), while snippet content NEVER leaks to ASR hotwords
+        XCTAssertEqual(s1.effectiveASRVocabulary, ["Voket", "我的邮箱", "My Address"])
+        XCTAssertFalse(s1.effectiveASRVocabulary.contains("hi@example.com"))
+
+        // Standby WebSocket fingerprint invalidates when voice snippet triggers change
+        let fp1 = StandbyPrewarmPolicy.fingerprint(for: s1, apiKey: "sk-test-123456")
+        var s2 = s1
+        s2.voiceSnippets.append(VoiceSnippet(trigger: "会议链接", content: "https://meet.example.com/1"))
+        let fp2 = StandbyPrewarmPolicy.fingerprint(for: s2, apiKey: "sk-test-123456")
+        XCTAssertNotEqual(fp1, fp2)
+
+        // Legacy settings JSON without `voiceSnippets` decodes cleanly to []
+        let legacyJSON = #"{"pipelineMode":"twoStage","asrProvider":"gemini","asrBaseURL":"https://generativelanguage.googleapis.com","asrModel":"gemini-transcribe-1","languageHint":"","enableCleanupInTwoStage":true,"shareProviderForCleanup":true,"cleanupProvider":"gemini","cleanupBaseURL":"https://generativelanguage.googleapis.com","cleanupModel":"gemini-3.5-flash-lite","cleanupPrompt":"test","customVocabularyText":"","timeoutSeconds":30,"appendTrailingSpaceForLatin":false}"#
+        let decoded = try JSONDecoder().decode(VoketSettings.self, from: Data(legacyJSON.utf8))
+        XCTAssertTrue(decoded.voiceSnippets.isEmpty)
+    }
+
+    @MainActor
+    func testVoiceSnippetTwoStageShortCircuitAndLiveExpansion() async throws {
+        let suiteName = "dev.voket.Voket.tests.snippets.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(suiteName, isDirectory: true)
+        let keychain = SharedKeychain(service: suiteName, accessGroup: nil)
+        let oldHandler = MockCloudURLProtocol.handler
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [MockCloudURLProtocol.self]
+        let session = URLSession(configuration: cfg)
+        defer {
+            session.invalidateAndCancel()
+            MockCloudURLProtocol.handler = oldHandler
+            keychain.delete(account: "api_key_siliconflow")
+            keychain.delete(account: "api_key_dashscope")
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        // 1. Two-Stage mode MUST bypass Stage 2 LLM completely when ASR matches a snippet trigger
+        let llmCallCount = OSAllocatedUnfairLock(initialState: 0)
+        MockCloudURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            if url.path.hasSuffix("/audio/transcriptions") {
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(#"{"text":"我的邮箱。"}"#.utf8))
+            }
+            if url.path.hasSuffix("/chat/completions") {
+                llmCallCount.withLock { $0 += 1 }
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(#"{"choices":[{"message":{"content":"改写后"}}]}"#.utf8))
+            }
+            throw URLError(.badURL)
+        }
+
+        var twoStageSettings = VoketSettings.defaultSettings()
+        twoStageSettings.applyPreset(.siliconFlowSenseVoice)
+        twoStageSettings.voiceSnippets = [VoiceSnippet(trigger: "我的邮箱", content: "secret@example.com")]
+        let pipeline = CloudDictationPipeline(client: CloudDictationClient(session: session), historyStore: DictationHistoryStore(defaults: defaults))
+        var pcm = Data(count: 16_000)
+        pcm.withUnsafeMutableBytes { raw in
+            let samples = raw.bindMemory(to: Int16.self)
+            for i in 0..<samples.count { samples[i] = Int16(2400).littleEndian }
+        }
+        let outcome = try await pipeline.process(
+            pcmData: pcm,
+            settings: twoStageSettings,
+            keys: ResolvedAPIKeys(asrKey: "sk-mock", cleanupKey: "sk-mock")
+        )
+        XCTAssertEqual(outcome.finalText, "secret@example.com")
+        XCTAssertEqual(outcome.expandedSnippetTrigger, "我的邮箱")
+        XCTAssertFalse(outcome.didRunCleanup)
+        XCTAssertEqual(llmCallCount.withLock { $0 }, 0, "Stage 2 LLM must not be called when a local voice snippet expands")
+
+        // 2. Live Streaming expands verbatim, never strips trailing '.', never auto-submits, and skips Speak-to-Edit
+        let store = VoketConfigStore(defaults: defaults, keychain: keychain)
+        var liveSettings = VoketSettings.defaultSettings()
+        liveSettings.applyPreset(.dashscopeLiveStream)
+        liveSettings.voiceSnippets = [VoiceSnippet(trigger: "会议链接", content: "https://meet.example.com/room.")]
+        store.saveSettings(liveSettings)
+        store.setAPIKey("sk-dash-mock", for: .dashscope, baseURL: liveSettings.asrBaseURL)
+
+        let socket1 = MockRealtimeSession()
+        socket1.resultToReturn = LiveTranscribeResult(finalText: "会议链接。", usage: nil, postStopMs: 15)
+        let coord = KeyboardDictationCoordinator(
+            configStore: store,
+            historyStore: DictationHistoryStore(defaults: defaults),
+            failedVault: FailedDictationVault(directoryURL: tempDir),
+            pipeline: pipeline,
+            realtimeSessionFactory: { _, _, _ in socket1 }
+        )
+        let docID = UUID()
+        coord.insertionContextProvider = { (true, false, TextContextFormatter.keyboardTypeURLRawValue) }
+        coord.textContextProvider = { ("", TextContextFormatter.returnKeySendRawValue) }
+        coord.targetIdentityProvider = { (docID, nil) }
+        _ = coord.markCaptureReady()
+
+        var effect: CoordinatorCompletionEffect?
+        coord.onCompletion = { effect = $0 }
+        try coord.prepareToStartRecording(selectedText: nil, targetKeyboardTypeRawValue: TextContextFormatter.keyboardTypeURLRawValue)
+        coord.noteCaptureStarted()
+        coord.appendCapturedAudio(pcm, rms: 0.1)
+        coord.autoSubmitReturnOnCompletion = true
+        coord.noteStopInitiated()
+        coord.handleCaptureEnded(.stoppedByUser)
+        await coord.processingTask?.value
+
+        guard case .insertedText(let text, let autoSubmit, let statusMsg, _) = effect else {
+            return XCTFail("Expected .insertedText for snippet, got \(String(describing: effect))")
+        }
+        XCTAssertEqual(text, "https://meet.example.com/room.", "Snippet must insert verbatim even in URL fields")
+        XCTAssertFalse(autoSubmit, "Expanded voice snippets must never auto-submit return")
+        XCTAssertTrue(statusMsg.contains(VoketL10n.tr("keyboard.complete.snippet", "").trimmingCharacters(in: .whitespaces).prefix(2)))
+        XCTAssertNil(coord.pendingRawRestore)
+        XCTAssertEqual(coord.lastUndoAction, .deleteInserted(count: text.count))
+
+        // 3. Speak-to-Edit MUST NOT expand a snippet even if the spoken command matches a trigger
+        let socket2 = MockRealtimeSession()
+        socket2.resultToReturn = LiveTranscribeResult(finalText: "会议链接", usage: nil, postStopMs: 15)
+        let coordEdit = KeyboardDictationCoordinator(
+            configStore: store,
+            historyStore: DictationHistoryStore(defaults: defaults),
+            failedVault: FailedDictationVault(directoryURL: tempDir),
+            pipeline: pipeline,
+            realtimeSessionFactory: { _, _, _ in socket2 }
+        )
+        coordEdit.insertionContextProvider = { (true, false, 0) }
+        coordEdit.textContextProvider = { ("", 0) }
+        coordEdit.targetIdentityProvider = { (docID, "旧文本") }
+        _ = coordEdit.markCaptureReady()
+        var editEffect: CoordinatorCompletionEffect?
+        coordEdit.onCompletion = { editEffect = $0 }
+        try coordEdit.prepareToStartRecording(selectedText: "旧文本", targetKeyboardTypeRawValue: 0)
+        coordEdit.noteCaptureStarted()
+        coordEdit.appendCapturedAudio(pcm, rms: 0.1)
+        coordEdit.noteStopInitiated()
+        coordEdit.handleCaptureEnded(.stoppedByUser)
+        await coordEdit.processingTask?.value
+        guard case .insertedText(let editedText, _, _, _) = editEffect else {
+            return XCTFail("Expected Speak-to-Edit rewrite, got \(String(describing: editEffect))")
+        }
+        XCTAssertEqual(editedText, "改写后")
+    }
+
+    @MainActor
+    func testTwoStageTransientRawRestoreVerificationAndUndo() async throws {
+        let suiteName = "dev.voket.Voket.tests.rawrestore.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(suiteName, isDirectory: true)
+        let keychain = SharedKeychain(service: suiteName, accessGroup: nil)
+        let oldHandler = MockCloudURLProtocol.handler
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [MockCloudURLProtocol.self]
+        let session = URLSession(configuration: cfg)
+        defer {
+            session.invalidateAndCancel()
+            MockCloudURLProtocol.handler = oldHandler
+            keychain.delete(account: "api_key_openai_official")
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let store = VoketConfigStore(defaults: defaults, keychain: keychain)
+        var settings = VoketSettings.defaultSettings()
+        settings.applyPreset(.openAI)
+        store.saveSettings(settings)
+        store.setAPIKey("sk-openai-mock", for: .openAICompatible, baseURL: settings.asrBaseURL)
+
+        let pipeline = CloudDictationPipeline(client: CloudDictationClient(session: session), historyStore: DictationHistoryStore(defaults: defaults))
+        let coord = KeyboardDictationCoordinator(
+            configStore: store,
+            historyStore: DictationHistoryStore(defaults: defaults),
+            failedVault: FailedDictationVault(directoryURL: tempDir),
+            pipeline: pipeline,
+            realtimeSessionFactory: { _, _, _ in nil }
+        )
+        let docA = UUID()
+        let docB = UUID()
+        coord.insertionContextProvider = { (true, false, 0) }
+        coord.textContextProvider = { ("", TextContextFormatter.returnKeySendRawValue) }
+        coord.targetIdentityProvider = { (docA, nil) }
+        _ = coord.markCaptureReady()
+
+        var pcm = Data(count: 16_000)
+        pcm.withUnsafeMutableBytes { raw in
+            let samples = raw.bindMemory(to: Int16.self)
+            for i in 0..<samples.count { samples[i] = Int16(2400).littleEndian }
+        }
+
+        // 1. Two-Stage rewrite differs from raw -> arms pendingRawRestore + 4.0s caption
+        MockCloudURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let body = url.path.hasSuffix("/audio/transcriptions")
+                ? #"{"text":"嗯那个明天开会"}"#
+                : #"{"choices":[{"message":{"content":"明天开会。"}}]}"#
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        }
+        var effect: CoordinatorCompletionEffect?
+        coord.onCompletion = { effect = $0 }
+        try coord.prepareToStartRecording(selectedText: nil, targetKeyboardTypeRawValue: 0)
+        coord.noteCaptureStarted()
+        coord.appendCapturedAudio(pcm, rms: 0.1)
+        coord.noteStopInitiated()
+        coord.handleCaptureEnded(.stoppedByUser)
+        await coord.processingTask?.value
+
+        guard case .insertedText(let inserted, false, _, let dismissDelay) = effect else {
+            return XCTFail("Expected .insertedText, got \(String(describing: effect))")
+        }
+        XCTAssertEqual(inserted, "明天开会。")
+        XCTAssertEqual(dismissDelay, 4.0, accuracy: 0.01)
+        XCTAssertEqual(
+            coord.pendingRawRestore,
+            RawTranscriptRestoreState(insertedText: "明天开会。", rawText: "嗯那个明天开会", documentIdentifier: docA)
+        )
+
+        // Verification rejects wrong doc, active selection, or moved cursor
+        XCTAssertFalse(coord.canExecuteRawRestore(documentContextBeforeInput: "明天开会。", selectedText: nil, currentDocumentIdentifier: docB))
+        XCTAssertFalse(coord.canExecuteRawRestore(documentContextBeforeInput: "明天开会。", selectedText: "选中", currentDocumentIdentifier: docA))
+        XCTAssertFalse(coord.canExecuteRawRestore(documentContextBeforeInput: "光标移走了", selectedText: nil, currentDocumentIdentifier: docA))
+        XCTAssertTrue(coord.canExecuteRawRestore(documentContextBeforeInput: "前缀明天开会。", selectedText: nil, currentDocumentIdentifier: docA))
+
+        let restored = try XCTUnwrap(coord.consumeVerifiedRawRestore(
+            documentContextBeforeInput: "前缀明天开会。",
+            selectedText: nil,
+            currentDocumentIdentifier: docA
+        ))
+        XCTAssertEqual(restored.rawText, "嗯那个明天开会")
+        XCTAssertNil(coord.pendingRawRestore)
+
+        // Applying raw restore arms verified Undo back to polished text
+        coord.recordRawRestoreApplied(rawText: restored.rawText, previousPolishedText: restored.insertedText, documentIdentifier: docA)
+        let undoCmd = coord.consumeVerifiedUndo(
+            documentContextBeforeInput: "前缀嗯那个明天开会",
+            selectedText: nil,
+            currentDocumentIdentifier: docA
+        )
+        XCTAssertEqual(undoCmd, .replaceText(expectedSuffix: "嗯那个明天开会", restoreText: "明天开会。"))
+
+        // 2. Identical raw & polished text MUST NOT arm pendingRawRestore
+        MockCloudURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let body = url.path.hasSuffix("/audio/transcriptions")
+                ? #"{"text":"明天开会。"}"#
+                : #"{"choices":[{"message":{"content":"明天开会。"}}]}"#
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        }
+        try coord.prepareToStartRecording(selectedText: nil, targetKeyboardTypeRawValue: 0)
+        coord.noteCaptureStarted()
+        coord.appendCapturedAudio(pcm, rms: 0.1)
+        coord.noteStopInitiated()
+        coord.handleCaptureEnded(.stoppedByUser)
+        await coord.processingTask?.value
+        XCTAssertNil(coord.pendingRawRestore)
+
+        // 3. Auto-submitted Two-Stage dictation MUST NOT arm pendingRawRestore
+        MockCloudURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let body = url.path.hasSuffix("/audio/transcriptions")
+                ? #"{"text":"嗯那个发出去"}"#
+                : #"{"choices":[{"message":{"content":"发出去。"}}]}"#
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        }
+        try coord.prepareToStartRecording(selectedText: nil, targetKeyboardTypeRawValue: 0)
+        coord.noteCaptureStarted()
+        coord.appendCapturedAudio(pcm, rms: 0.1)
+        coord.autoSubmitReturnOnCompletion = true
+        coord.noteStopInitiated()
+        coord.handleCaptureEnded(.stoppedByUser)
+        await coord.processingTask?.value
+        XCTAssertNil(coord.pendingRawRestore)
+    }
 }
 
 private final class MockRealtimeSession: RealtimeTranscribeSessionProtocol, Sendable {
     private struct State: Sendable {
         var onDisplayTextChanged: (@Sendable (String, Bool) -> Void)?
+        var onPreviewSegmentsChanged: (@Sendable (LivePreviewSegments) -> Void)?
         var onError: (@Sendable (Error) -> Void)?
         var isClosed = false
         var appendedBytes = 0
@@ -2261,6 +2656,11 @@ private final class MockRealtimeSession: RealtimeTranscribeSessionProtocol, Send
     var onDisplayTextChanged: (@Sendable (String, Bool) -> Void)? {
         get { state.withLock { $0.onDisplayTextChanged } }
         set { state.withLock { $0.onDisplayTextChanged = newValue } }
+    }
+
+    var onPreviewSegmentsChanged: (@Sendable (LivePreviewSegments) -> Void)? {
+        get { state.withLock { $0.onPreviewSegmentsChanged } }
+        set { state.withLock { $0.onPreviewSegmentsChanged = newValue } }
     }
 
     var onError: (@Sendable (Error) -> Void)? {

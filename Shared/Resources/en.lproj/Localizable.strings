@@ -63,10 +63,12 @@
 "app.tip.delete_detail" = "Repeats delete; hold 1s to clear before cursor (Undo restores)";
 
 /* App - Section 4: Tools & System */
-"app.tools.vocab_title" = "Vocabulary & Cleanup Prompt";
-"app.tools.vocab_empty" = "Custom terms & wrong -> right correction pairs";
+"app.tools.vocab_title" = "Vocabulary, Snippets & Prompt";
+"app.tools.vocab_empty" = "Custom terms, corrections & voice snippets";
 "app.tools.vocab_terms_only" = "%d custom terms configured";
 "app.tools.vocab_terms_and_maps" = "%d terms · %d correction pairs";
+"app.tools.vocab_snippets_only" = "%d voice snippets configured";
+"app.tools.vocab_with_snippets" = "%@ · %d snippets";
 "app.tools.history_title" = "History & Usage";
 "app.tools.history_empty" = "Inspect latency, memory, and estimated API cost";
 "app.tools.history_with_cost" = "%d total · est. %@";
@@ -106,7 +108,7 @@
 "history.entry_first_partial" = "1st %dms";
 
 /* App - Vocabulary & Prompt */
-"vocab.nav_title" = "Vocabulary & Prompt";
+"vocab.nav_title" = "Vocabulary & Snippets";
 "vocab.right_placeholder" = "Add custom term or name, e.g. SwiftPM";
 "vocab.add" = "Add";
 "vocab.wrong_placeholder" = "Common mishearing (optional, e.g. sequel lite → SQLite)";
@@ -115,6 +117,12 @@
 "vocab.count" = "%d items";
 "vocab.section_footer" = "Enter the top field to add an ASR hotword. Add a mishearing below to also teach the cleanup LLM exact replacements. Swipe left to delete.";
 "vocab.badge_fix" = "Fix";
+"vocab.snippets_header" = "Voice Snippets (Local)";
+"vocab.snippets_count" = "%d / %d";
+"vocab.snippets_trigger_placeholder" = "Trigger phrase, e.g. my email";
+"vocab.snippets_content_placeholder" = "Text to insert verbatim (stays on device)";
+"vocab.snippets_empty" = "No voice snippets yet";
+"vocab.snippets_footer" = "Say a trigger phrase on its own to insert the saved text verbatim without sending its content to the cleanup model. Triggers are added to ASR hotwords automatically. Tap a row to edit or swipe left to delete.";
 "vocab.reset_prompt" = "Reset to Default Prompt";
 "vocab.prompt_header" = "Cleanup System Prompt (Direct & Two-Stage)";
 
@@ -192,6 +200,7 @@
 "keyboard.status.undone" = "Undone";
 "keyboard.status.restored" = "Restored";
 "keyboard.status.restored_original" = "Restored original";
+"keyboard.status.restored_raw" = "Restored raw";
 "keyboard.status.undo_cursor_moved" = "Cursor moved · Cannot undo";
 "keyboard.status.cleared_before_cursor" = "Cleared · Tap Undo to restore";
 "keyboard.status.retry_saved" = "↻ %ds recording saved · Tap to retry";
@@ -200,6 +209,8 @@
 "keyboard.complete.submitted" = "Sent · %@%@";
 "keyboard.complete.edited" = "Edited · %@%@";
 "keyboard.complete.hold_undo_hint" = "%@ · Hold Undo to revise";
+"keyboard.complete.snippet" = "Snippet · %@";
+"keyboard.complete.use_raw_hint" = "%@ · Use raw";
 
 /* Coordinator & Capture */
 "coordinator.preview.preparing_revise_last" = "Ready to revise last…";

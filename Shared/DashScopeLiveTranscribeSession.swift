@@ -40,6 +40,7 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
         var finishContinuation: CheckedContinuation<Void, Error>?
 
         var onDisplayTextChanged: (@Sendable (String, Bool) -> Void)?
+        var onPreviewSegmentsChanged: (@Sendable (LivePreviewSegments) -> Void)?
         var onError: (@Sendable (Error) -> Void)?
 
         mutating func flushActivePartial() {
@@ -48,6 +49,27 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
                 completedSegments.append(trimmed)
             }
             activeLiveSegment = ""
+        }
+
+        func previewSegments() -> LivePreviewSegments {
+            var stableParts: [String] = []
+            var tentativeParts: [String] = []
+            for id in indexedSentences.keys.sorted() {
+                guard let text = indexedSentences[id] else { continue }
+                if committedSentenceIDs.contains(id) {
+                    stableParts.append(text)
+                } else {
+                    tentativeParts.append(text)
+                }
+            }
+            stableParts.append(contentsOf: completedSegments)
+            let live = activeLiveSegment.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !live.isEmpty {
+                tentativeParts.append(live)
+            }
+            let stableStr = DashScopeLiveTranscribeSession.joinSegments(stableParts)
+            let tentativeStr = DashScopeLiveTranscribeSession.joinSegments(tentativeParts)
+            return LivePreviewSegments.split(stable: stableStr, tentative: tentativeStr)
         }
 
         func combinedTranscript() -> String {
@@ -68,10 +90,17 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
     private let chunkTargetBytes = 3_200 // 100 ms @ 16 kHz Int16 mono
     /// 150 ms trailing silence (4,800 bytes, <0.3 ms wire send) so DashScope VAD commits fast trailing light syllables cleanly even with 0 ms post-roll.
     private static let tailSilenceBytes = 4_800
+    /// Concise single-sentence polishing guardrail for `qwen-audio-4-asr-streaming` `smooth_prompt` (used only when SMART disfluency removal is enabled).
+    static let defaultSmoothPrompt = "去除口癖和无意义重复，合并中途改口，保留原意、否定词、时间、数字和英文专名。"
 
     public var onDisplayTextChanged: (@Sendable (String, Bool) -> Void)? {
         get { state.withLock { $0.onDisplayTextChanged } }
         set { state.withLock { $0.onDisplayTextChanged = newValue } }
+    }
+
+    public var onPreviewSegmentsChanged: (@Sendable (LivePreviewSegments) -> Void)? {
+        get { state.withLock { $0.onPreviewSegmentsChanged } }
+        set { state.withLock { $0.onPreviewSegmentsChanged = newValue } }
     }
 
     public var onError: (@Sendable (Error) -> Void)? {
@@ -128,7 +157,8 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
                 model: resolvedModel,
                 taskID: generatedTaskID,
                 vocabulary: vocabulary,
-                disfluencyRemoval: smartMode
+                disfluencyRemoval: smartMode,
+                languageHint: languageHint
             )
         case .realtimeEvents:
             handshakeJSON = try Self.makeSessionUpdatePayload(
@@ -433,14 +463,19 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
                 let sentenceEnd = (sentence["sentence_end"] as? Bool) == true
                 let sentenceID = sentence["sentence_id"] as? Int
 
-                let (combined, callback): (String?, (@Sendable (String, Bool) -> Void)?) = state.withLock { s in
+                let (combined, segments, callback, segCallback): (
+                    String?,
+                    LivePreviewSegments?,
+                    (@Sendable (String, Bool) -> Void)?,
+                    (@Sendable (LivePreviewSegments) -> Void)?
+                ) = state.withLock { s in
                     if let id = sentenceID, id > 0 {
                         if s.committedSentenceIDs.contains(id) && !sentenceEnd {
-                            return (nil, nil)
+                            return (nil, nil, nil, nil)
                         }
                         let clean = (sentenceEnd ? text : (text + draft)).trimmingCharacters(in: .whitespacesAndNewlines)
                         if clean.isEmpty && !sentenceEnd {
-                            return (nil, nil)
+                            return (nil, nil, nil, nil)
                         }
                         if !clean.isEmpty {
                             s.indexedSentences[id] = clean
@@ -451,7 +486,7 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
                         } else {
                             s.activeLiveSegment = ""
                         }
-                        return (s.combinedTranscript(), s.onDisplayTextChanged)
+                        return (s.combinedTranscript(), s.previewSegments(), s.onDisplayTextChanged, s.onPreviewSegmentsChanged)
                     }
 
                     if sentenceEnd {
@@ -463,19 +498,31 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
                     } else {
                         s.activeLiveSegment = text + draft
                     }
-                    return (s.combinedTranscript(), s.onDisplayTextChanged)
+                    return (s.combinedTranscript(), s.previewSegments(), s.onDisplayTextChanged, s.onPreviewSegmentsChanged)
                 }
                 if let combined {
                     callback?(combined, sentenceEnd)
                 }
+                if let segments {
+                    segCallback?(segments)
+                }
 
             case "task-finished":
-                let (combined, callback): (String, (@Sendable (String, Bool) -> Void)?) = state.withLock { s in
+                let (combined, segments, callback, segCallback): (
+                    String,
+                    LivePreviewSegments,
+                    (@Sendable (String, Bool) -> Void)?,
+                    (@Sendable (LivePreviewSegments) -> Void)?
+                ) = state.withLock { s in
                     s.didReceiveServerFinish = true
                     s.flushActivePartial()
-                    return (s.combinedTranscript(), s.onDisplayTextChanged)
+                    for id in s.indexedSentences.keys {
+                        s.committedSentenceIDs.insert(id)
+                    }
+                    return (s.combinedTranscript(), s.previewSegments(), s.onDisplayTextChanged, s.onPreviewSegmentsChanged)
                 }
                 callback?(combined, true)
+                segCallback?(segments)
                 resolveFinish(with: nil)
 
             case "task-failed":
@@ -507,39 +554,63 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
         case "conversation.item.input_audio_transcription.text":
             let confirmed = (json["text"] as? String) ?? ""
             let stash = (json["stash"] as? String) ?? ""
-            let (combined, callback): (String, (@Sendable (String, Bool) -> Void)?) = state.withLock { s in
+            let (combined, segments, callback, segCallback): (
+                String,
+                LivePreviewSegments,
+                (@Sendable (String, Bool) -> Void)?,
+                (@Sendable (LivePreviewSegments) -> Void)?
+            ) = state.withLock { s in
                 s.activeLiveSegment = confirmed + stash
-                return (s.combinedTranscript(), s.onDisplayTextChanged)
+                return (s.combinedTranscript(), s.previewSegments(), s.onDisplayTextChanged, s.onPreviewSegmentsChanged)
             }
             callback?(combined, false)
+            segCallback?(segments)
 
         case "conversation.item.input_audio_transcription.delta":
             let delta = (json["delta"] as? String) ?? ""
-            let (combined, callback): (String, (@Sendable (String, Bool) -> Void)?) = state.withLock { s in
+            let (combined, segments, callback, segCallback): (
+                String,
+                LivePreviewSegments,
+                (@Sendable (String, Bool) -> Void)?,
+                (@Sendable (LivePreviewSegments) -> Void)?
+            ) = state.withLock { s in
                 s.activeLiveSegment += delta
-                return (s.combinedTranscript(), s.onDisplayTextChanged)
+                return (s.combinedTranscript(), s.previewSegments(), s.onDisplayTextChanged, s.onPreviewSegmentsChanged)
             }
             callback?(combined, false)
+            segCallback?(segments)
 
         case "conversation.item.input_audio_transcription.completed":
             let transcript = (json["transcript"] as? String) ?? ""
-            let (combined, callback): (String, (@Sendable (String, Bool) -> Void)?) = state.withLock { s in
+            let (combined, segments, callback, segCallback): (
+                String,
+                LivePreviewSegments,
+                (@Sendable (String, Bool) -> Void)?,
+                (@Sendable (LivePreviewSegments) -> Void)?
+            ) = state.withLock { s in
                 let clean = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !clean.isEmpty {
                     s.completedSegments.append(clean)
                 }
                 s.activeLiveSegment = ""
-                return (s.combinedTranscript(), s.onDisplayTextChanged)
+                return (s.combinedTranscript(), s.previewSegments(), s.onDisplayTextChanged, s.onPreviewSegmentsChanged)
             }
             callback?(combined, true)
+            segCallback?(segments)
 
         case "session.finished":
-            let (combined, callback): (String, (@Sendable (String, Bool) -> Void)?) = state.withLock { s in
+            let (combined, segments, callback, segCallback): (
+                String,
+                LivePreviewSegments,
+                (@Sendable (String, Bool) -> Void)?,
+                (@Sendable (LivePreviewSegments) -> Void)?
+            ) = state.withLock { s in
                 s.didReceiveServerFinish = true
                 s.flushActivePartial()
-                return (s.combinedTranscript(), s.onDisplayTextChanged)
+                return (s.combinedTranscript(), s.previewSegments(), s.onDisplayTextChanged, s.onPreviewSegmentsChanged)
             }
             callback?(combined, true)
+            segCallback?(segments)
             resolveFinish(with: nil)
 
         case "conversation.item.input_audio_transcription.failed", "error":
@@ -601,6 +672,7 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
             s.completedSegments.removeAll(keepingCapacity: false)
             s.activeLiveSegment = ""
             s.onDisplayTextChanged = nil
+            s.onPreviewSegmentsChanged = nil
             s.onError = nil
             return (t, r, sc, fc)
         }
@@ -650,15 +722,33 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
         model: String,
         taskID: String,
         vocabulary: [String],
-        disfluencyRemoval: Bool = true
+        disfluencyRemoval: Bool = true,
+        languageHint: String = ""
     ) throws -> String {
         let hotwords = ParsedVocabulary(asrTerms: vocabulary).asrHotwordWeights(weight: 4)
+        let lowerModel = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isQwenAudio4 = lowerModel.contains("qwen-audio-4")
+        let supportsNearFieldVAD = isQwenAudio4 || lowerModel.contains("qwen-audio-3.1-asr-flash-streaming")
+
         var parameters: [String: Any] = [
             "format": "pcm",
             "sample_rate": 16_000,
             "max_sentence_silence": 800,
             "disfluency_removal_enabled": disfluencyRemoval,
         ]
+        if supportsNearFieldVAD {
+            parameters["vad_model"] = "near_meeting_16k"
+        }
+        if disfluencyRemoval && isQwenAudio4 {
+            parameters["smooth_prompt"] = Self.defaultSmoothPrompt
+        }
+        let lang = languageHint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !lang.isEmpty, lang != "auto" {
+            let code = lang.components(separatedBy: "-").first ?? lang
+            if !code.isEmpty {
+                parameters["language_hints"] = [code]
+            }
+        }
         if !hotwords.isEmpty {
             parameters["vocabulary"] = hotwords
         }

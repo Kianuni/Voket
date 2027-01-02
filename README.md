@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Kianuni/Voket/releases/download/v1.2.3/Voket-v1.2.3-unsigned.ipa"><img src="docs/download-ipa-en.svg" width="268" height="46" alt="Download Voket 1.2.3 IPA"></a><br>
+  <a href="https://github.com/Kianuni/Voket/releases/download/v1.3.0/Voket-v1.3.0-unsigned.ipa"><img src="docs/download-ipa-en.svg" width="268" height="46" alt="Download Voket 1.3.0 IPA"></a><br>
   <sub>iOS 18+ · iPhone · Unsigned arm64 IPA for self-signing · <a href="#get-started">Install guide</a></sub>
 </p>
 
@@ -28,7 +28,7 @@ Voket is an open-source iOS keyboard extension that captures microphone audio di
 
 ### Option 1: Self-sign the release IPA
 
-1. Download `Voket-v1.2.3-unsigned.ipa` from [Releases](https://github.com/Kianuni/Voket/releases/tag/v1.2.3).
+1. Download `Voket-v1.3.0-unsigned.ipa` from [Releases](https://github.com/Kianuni/Voket/releases/tag/v1.3.0).
 2. Re-sign and install with a certificate or tool that supports App Groups (for example a personal Apple Developer certificate, paid sideload certificate via Feather / ESign / Sideloadly, or TrollStore). Standard free 7-day Apple ID profiles strip App Groups on iOS, which prevents the host app and keyboard extension from sharing settings.
 3. Voket reads the live App Group and Keychain Access Group from `embedded.mobileprovision` at runtime, so changing the Bundle ID or Team ID during signing works without editing `Info.plist`.
 
@@ -48,12 +48,12 @@ Voket is an open-source iOS keyboard extension that captures microphone audio di
 
 ## Features
 
-- **In-Keyboard Capture & Three-Way Gestures**: Streams 16 kHz PCM from a reusable warm `AudioWorklet` inside the keyboard extension with RMS-adaptive post-roll (0 ms when lifting in silence, 120 ms mid-speech), supporting tap-to-toggle, press-and-hold, slide-left to cancel, slide-up to lock hands-free, and slide-right to auto-submit on send/search fields.
-- **Compact Mode Switcher**: Single top-right frosted pill cycles through the modes supported by your active provider (Real-Time Streaming, Two-Stage, Direct Multimodal), with WebSocket pre-warming on open.
+- **In-Keyboard Capture & Three-Way Gestures**: Streams 16 kHz PCM from a reusable warm `AudioWorklet` inside the keyboard extension with RMS-adaptive post-roll (0 ms when lifting in silence, 120 ms mid-speech), two-tone live preview (settled text in primary ink, unconfirmed trailing draft dimmed), and tap-to-toggle, press-and-hold, slide-left to cancel, slide-up to lock hands-free, and slide-right to auto-submit on send/search fields.
+- **Compact Mode Switcher & Two-Stage Raw Restore**: Single top-right frosted pill cycles through the modes supported by your active provider (Real-Time Streaming, Two-Stage, Direct Multimodal), with WebSocket pre-warming on open (including near-field mobile VAD and SMART smoothing on Bailian `qwen-audio-4-asr-streaming`). In Two-Stage mode, whenever the cleanup model edits your speech, a 4-second `Use raw` caption lets you tap once to swap back to the first-pass transcript with full cursor verification and Undo support.
 - **Speak-to-Edit & Hold-Undo Revision**: Select text anywhere to rewrite it by voice, or hold the Undo key right after dictation to revise or translate your last sentence in place without touching iOS selection handles.
 - **Compact 134 pt Voice Bar**: Half the height of a standard keyboard with zero wasted dead space. Top row morphs in place between branding/status, compact mode badge, and frosted live preview/cursor magnifier; bottom dock puts Undo, Space/Trackpad cursor scrubbing (also available via horizontal drag on idle empty space), voice capsule, two-stage long-press Backspace (0.36 s character repeat, 1.0 s clear-all with Undo recovery), and dynamic Return within one-handed reach, plus automatic search trailing-period stripping and Latin spacing. Respects iOS Reduce Motion.
 - **Network Recovery & Retry**: Compacts fallback uploads to ~28 kbps M4A via hardware `AudioToolbox` and saves failed recordings to App Group cache (`0 KB` resident dirty RAM, 15-minute expiry) for one-tap retry.
-- **Dual-Layer Glossary, Localization & Memory Watchdog**: Row-by-row vocabulary list supporting plain terms (`SwiftPM`) and correction pairs (`wrong -> right`), automatic English and Simplified Chinese UI localization following iOS system language, cumulative token and official list-price cost estimates (`¥` / `$`), plus a proactive 28 MB idle memory watchdog and a 90 s recording-limit timer warning.
+- **Glossary, Local Voice Snippets & Memory Watchdog**: Row-by-row vocabulary list (`SwiftPM`, `wrong -> right`), up to 32 local Voice Snippets (say an exact trigger phrase to insert verbatim text on-device without sending its content to the cleanup LLM, skipping Stage 2 completely), automatic English and Simplified Chinese localization, cumulative official list-price cost estimates (`¥` / `$`), plus a proactive 28 MB idle memory watchdog and a 90 s recording-limit timer warning.
 
 ## Privacy
 

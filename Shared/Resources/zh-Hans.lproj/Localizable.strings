@@ -63,10 +63,12 @@
 "app.tip.delete_detail" = "持续连删，按满 1 秒清空前文（点撤销可恢复）";
 
 /* App - Section 4: Tools & System */
-"app.tools.vocab_title" = "热词词典与整理规则";
-"app.tools.vocab_empty" = "支持专词与「错词 -> 正确词」映射";
+"app.tools.vocab_title" = "热词、短语与整理规则";
+"app.tools.vocab_empty" = "专词、纠错映射与本地语音短语";
 "app.tools.vocab_terms_only" = "已配置 %d 个专属热词";
 "app.tools.vocab_terms_and_maps" = "已配置 %d 个热词 · %d 条纠错映射";
+"app.tools.vocab_snippets_only" = "已配置 %d 条语音短语";
+"app.tools.vocab_with_snippets" = "%@ · %d 条短语";
 "app.tools.history_title" = "历史记录与用量";
 "app.tools.history_empty" = "查看每次识别耗时与费用明细";
 "app.tools.history_with_cost" = "累计 %d 条 · 约 %@";
@@ -106,7 +108,7 @@
 "history.entry_first_partial" = "首字 %dms";
 
 /* App - Vocabulary & Prompt */
-"vocab.nav_title" = "热词与整理规则";
+"vocab.nav_title" = "热词与短语";
 "vocab.right_placeholder" = "添加专词或人名，如 SwiftPM";
 "vocab.add" = "添加";
 "vocab.wrong_placeholder" = "常见误听（选填，如 压某 → YAML）";
@@ -115,6 +117,12 @@
 "vocab.count" = "共 %d 条";
 "vocab.section_footer" = "只填第一行即添加为语音识别热词；同时填写「常见误听」后会同步提供给整理模型做精准替换。左滑条目可删除。";
 "vocab.badge_fix" = "纠错";
+"vocab.snippets_header" = "语音短语（本地展开）";
+"vocab.snippets_count" = "%d / %d";
+"vocab.snippets_trigger_placeholder" = "触发口令，如 我的邮箱";
+"vocab.snippets_content_placeholder" = "展开内容（仅在本地替换，不发给整理模型）";
+"vocab.snippets_empty" = "暂未添加语音短语";
+"vocab.snippets_footer" = "单独说出触发口令时在本地原样展开，内容不会发送给云端整理模型，口令会自动加入语音热词。点按条目可修改，左滑可删除。";
 "vocab.reset_prompt" = "恢复默认整理提示词";
 "vocab.prompt_header" = "整理系统提示词（单次直出与两段式生效）";
 
@@ -192,6 +200,7 @@
 "keyboard.status.undone" = "已撤销";
 "keyboard.status.restored" = "已恢复";
 "keyboard.status.restored_original" = "已恢复原句";
+"keyboard.status.restored_raw" = "已用原话";
 "keyboard.status.undo_cursor_moved" = "光标已移动 · 无法撤销";
 "keyboard.status.cleared_before_cursor" = "已清空 · 点撤销可恢复";
 "keyboard.status.retry_saved" = "↻ 上次 %ds 录音已保留 · 点此重试";
@@ -200,6 +209,8 @@
 "keyboard.complete.submitted" = "已提交 · %@%@";
 "keyboard.complete.edited" = "已改写 · %@%@";
 "keyboard.complete.hold_undo_hint" = "%@ · 长按撤销可改写";
+"keyboard.complete.snippet" = "已展开短语 · %@";
+"keyboard.complete.use_raw_hint" = "%@ · 用原话";
 
 /* Coordinator & Capture */
 "coordinator.preview.preparing_revise_last" = "准备改写上句…";

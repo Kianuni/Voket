@@ -15,8 +15,60 @@ public struct LiveTranscribeResult: Sendable {
     public let postStopMs: Int
 }
 
+public struct LivePreviewSegments: Equatable, Sendable {
+    public let stable: String
+    public let tentative: String
+
+    public init(stable: String, tentative: String) {
+        self.stable = stable
+        self.tentative = tentative
+    }
+
+    public var isEmpty: Bool {
+        stable.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && tentative.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Splits a confirmed `stable` prefix and an unconfirmed `tentative` tail cleanly without duplicating shared prefixes.
+    public static func split(stable: String, tentative: String) -> LivePreviewSegments {
+        let cleanStable = stable.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTentative = tentative.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanTentative.isEmpty {
+            return LivePreviewSegments(stable: cleanStable, tentative: "")
+        }
+        if cleanStable.isEmpty {
+            return LivePreviewSegments(stable: "", tentative: cleanTentative)
+        }
+        if cleanTentative.hasPrefix(cleanStable) {
+            let tail = String(cleanTentative.dropFirst(cleanStable.count))
+            return LivePreviewSegments(stable: cleanStable, tentative: tail)
+        }
+        if cleanStable.hasSuffix(cleanTentative) {
+            return LivePreviewSegments(stable: cleanStable, tentative: "")
+        }
+        let needsSpace: Bool
+        if let last = cleanStable.unicodeScalars.last, let first = cleanTentative.unicodeScalars.first {
+            needsSpace = last.isASCII
+                && !CharacterSet.whitespacesAndNewlines.contains(last)
+                && first.isASCII
+                && CharacterSet.alphanumerics.contains(first)
+        } else {
+            needsSpace = false
+        }
+        return LivePreviewSegments(
+            stable: cleanStable,
+            tentative: needsSpace ? " \(cleanTentative)" : cleanTentative
+        )
+    }
+
+    public var combinedText: String {
+        "\(stable)\(tentative)".trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 public protocol RealtimeTranscribeSessionProtocol: AnyObject, Sendable {
     var onDisplayTextChanged: (@Sendable (String, Bool) -> Void)? { get set }
+    var onPreviewSegmentsChanged: (@Sendable (LivePreviewSegments) -> Void)? { get set }
     var onError: (@Sendable (Error) -> Void)? { get set }
     var createdAt: ContinuousClock.Instant { get }
     var isUsableForPrewarm: Bool { get }
@@ -50,6 +102,7 @@ public final class GeminiLiveTranscribeSession: RealtimeTranscribeSessionProtoco
         var finishContinuation: CheckedContinuation<Void, Error>?
 
         var onDisplayTextChanged: (@Sendable (String, Bool) -> Void)?
+        var onPreviewSegmentsChanged: (@Sendable (LivePreviewSegments) -> Void)?
         var onError: (@Sendable (Error) -> Void)?
     }
 
@@ -62,6 +115,11 @@ public final class GeminiLiveTranscribeSession: RealtimeTranscribeSessionProtoco
     public var onDisplayTextChanged: (@Sendable (String, Bool) -> Void)? {
         get { state.withLock { $0.onDisplayTextChanged } }
         set { state.withLock { $0.onDisplayTextChanged = newValue } }
+    }
+
+    public var onPreviewSegmentsChanged: (@Sendable (LivePreviewSegments) -> Void)? {
+        get { state.withLock { $0.onPreviewSegmentsChanged } }
+        set { state.withLock { $0.onPreviewSegmentsChanged = newValue } }
     }
 
     public var onError: (@Sendable (Error) -> Void)? {
@@ -355,22 +413,35 @@ public final class GeminiLiveTranscribeSession: RealtimeTranscribeSessionProtoco
                 flushPendingPayloads()
 
             case .interim(let text):
-                let (merged, callback): (String, (@Sendable (String, Bool) -> Void)?) = state.withLock { s in
+                let (segments, callback, segCallback): (
+                    LivePreviewSegments,
+                    (@Sendable (String, Bool) -> Void)?,
+                    (@Sendable (LivePreviewSegments) -> Void)?
+                ) = state.withLock { s in
                     s.interimText = text
-                    return (Self.mergedDisplayText(finalized: s.finalizedText, interim: s.interimText), s.onDisplayTextChanged)
+                    let seg = LivePreviewSegments.split(stable: s.finalizedText, tentative: s.interimText)
+                    return (seg, s.onDisplayTextChanged, s.onPreviewSegmentsChanged)
                 }
-                callback?(merged, false)
+                callback?(segments.combinedText, false)
+                segCallback?(segments)
 
             case .finalTranscript(let text):
-                let (shouldFinishAfterShortPause, callback): (Bool, (@Sendable (String, Bool) -> Void)?) = state.withLock { s in
+                let (shouldFinishAfterShortPause, segments, callback, segCallback): (
+                    Bool,
+                    LivePreviewSegments,
+                    (@Sendable (String, Bool) -> Void)?,
+                    (@Sendable (LivePreviewSegments) -> Void)?
+                ) = state.withLock { s in
                     s.finalizedText = text
                     s.interimText = ""
                     if s.isFinishing {
                         s.didReceiveFinalResult = true
                     }
-                    return (s.isFinishing, s.onDisplayTextChanged)
+                    let seg = LivePreviewSegments.split(stable: s.finalizedText, tentative: "")
+                    return (s.isFinishing, seg, s.onDisplayTextChanged, s.onPreviewSegmentsChanged)
                 }
                 callback?(text, true)
+                segCallback?(segments)
                 if shouldFinishAfterShortPause {
                     Task { [weak self] in
                         try? await Task.sleep(for: .milliseconds(120))
@@ -455,6 +526,7 @@ public final class GeminiLiveTranscribeSession: RealtimeTranscribeSessionProtoco
             s.finalizedText = ""
             s.interimText = ""
             s.onDisplayTextChanged = nil
+            s.onPreviewSegmentsChanged = nil
             s.onError = nil
             return (t, r, sc, fc)
         }

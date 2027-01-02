@@ -50,11 +50,13 @@ public final class KeyboardDictationCoordinator {
     public internal(set) var lastUndoVerification: KeyboardUndoVerification?
     public internal(set) var lastInsertedUtterance: String?
     public internal(set) var activeTrailingReplaceTarget: String?
+    public internal(set) var pendingRawRestore: RawTranscriptRestoreState?
     public var autoSubmitReturnOnCompletion = false
 
     // Callbacks wired by VoketKeyboardViewController (or unit tests)
     public var onPhaseChanged: ((KeyboardPhase) -> Void)?
     public var onLivePreviewChanged: ((_ text: String, _ isPlaceholder: Bool) -> Void)?
+    public var onLivePreviewSegmentsChanged: ((LivePreviewSegments) -> Void)?
     public var onRecordingDurationChanged: ((Double) -> Void)?
     public var onAudioLevelChanged: ((Float) -> Void)?
     public var onRequestStopCapture: ((_ immediate: Bool) -> Void)?
@@ -131,7 +133,7 @@ public final class KeyboardDictationCoordinator {
                 model: model,
                 apiKey: apiKey,
                 smartMode: settings.enableLiveSmartMode,
-                vocabulary: settings.parsedVocabulary,
+                vocabulary: settings.effectiveASRVocabulary,
                 languageHint: settings.languageHint,
                 sourceText: sourceText
             )
@@ -148,7 +150,7 @@ public final class KeyboardDictationCoordinator {
                 model: model,
                 apiKey: apiKey,
                 smartMode: settings.enableLiveSmartMode,
-                vocabulary: settings.parsedVocabulary,
+                vocabulary: settings.effectiveASRVocabulary,
                 languageHint: settings.languageHint
             )
             return live
@@ -236,6 +238,7 @@ public final class KeyboardDictationCoordinator {
     public func handleViewWillDisappear(isCapturing: Bool) {
         activeDictationToken = nil
         pendingAutoStartAfterCaptureReady = false
+        pendingRawRestore = nil
         tearDownStandbySession()
         if isCapturing {
             discardCurrentRecording = true
@@ -272,6 +275,7 @@ public final class KeyboardDictationCoordinator {
         lastUndoAction = nil
         lastUndoVerification = nil
         lastInsertedUtterance = nil
+        pendingRawRestore = nil
         return action
     }
 
@@ -307,6 +311,7 @@ public final class KeyboardDictationCoordinator {
         lastUndoAction = nil
         lastUndoVerification = nil
         lastInsertedUtterance = nil
+        pendingRawRestore = nil
         return command
     }
 
@@ -314,10 +319,12 @@ public final class KeyboardDictationCoordinator {
         lastUndoAction = nil
         lastUndoVerification = nil
         lastInsertedUtterance = nil
+        pendingRawRestore = nil
     }
 
     public func noteSingleBackspace() {
         lastInsertedUtterance = nil
+        pendingRawRestore = nil
         if let action = lastUndoAction {
             let nextAction = action.decrementingAfterSingleBackspace()
             lastUndoAction = nextAction
@@ -327,6 +334,7 @@ public final class KeyboardDictationCoordinator {
 
     public func recordClearAllUndo(_ clearedText: String, documentIdentifier: UUID? = nil) {
         lastInsertedUtterance = nil
+        pendingRawRestore = nil
         guard !clearedText.isEmpty else { return }
         lastUndoAction = .restoreCleared(text: clearedText)
         lastUndoVerification = KeyboardUndoVerification(
@@ -348,6 +356,7 @@ public final class KeyboardDictationCoordinator {
     }
 
     public func recordTrailingReplacementApplied(newText: String, replacedSuffix: String, documentIdentifier: UUID? = nil) {
+        pendingRawRestore = nil
         let docID = documentIdentifier ?? lastAppliedDocumentIdentifier ?? targetIdentityProvider?().documentIdentifier
         if !newText.isEmpty {
             lastInsertedUtterance = newText
@@ -385,6 +394,7 @@ public final class KeyboardDictationCoordinator {
         pcmSpool.resetForNewRecording()
         discardCurrentRecording = false
         autoSubmitReturnOnCompletion = false
+        pendingRawRestore = nil
         livePreviewText = ""
         let trimmedTrailing = trailingReplaceTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         activeTrailingReplaceTarget = trimmedTrailing.isEmpty ? nil : trailingReplaceTarget
@@ -415,6 +425,12 @@ public final class KeyboardDictationCoordinator {
                 Task { @MainActor in
                     guard let self, self.liveSession != nil else { return }
                     self.handleRealtimePartialText(text)
+                }
+            }
+            realtime.onPreviewSegmentsChanged = { [weak self] segments in
+                Task { @MainActor in
+                    guard let self, self.liveSession != nil else { return }
+                    self.handleRealtimePreviewSegments(segments)
                 }
             }
             realtime.onError = { [weak self] error in
@@ -646,6 +662,7 @@ public final class KeyboardDictationCoordinator {
         recordedFirstPartialMs = nil
         stopInitiatedAt = .now
         autoSubmitReturnOnCompletion = false
+        pendingRawRestore = nil
         activeDictationToken = UUID()
         recordingTargetKeyboardTypeRawValue = targetKeyboardTypeRawValue
         recordingDocumentIdentifier = targetIdentityProvider?().documentIdentifier
@@ -676,6 +693,19 @@ public final class KeyboardDictationCoordinator {
             }
         }
         onLivePreviewChanged?(trimmed, false)
+    }
+
+    private func handleRealtimePreviewSegments(_ segments: LivePreviewSegments) {
+        let combined = segments.combinedText
+        livePreviewText = combined
+        guard !combined.isEmpty else { return }
+        if recordedFirstPartialMs == nil {
+            let ref = micStartedAt ?? tapBeganAt
+            if let ref {
+                recordedFirstPartialMs = GeminiLiveTranscribeSession.elapsedMs(since: ref)
+            }
+        }
+        onLivePreviewSegmentsChanged?(segments)
     }
 
     private func takeOrCreateRealtimeSession(
@@ -842,55 +872,6 @@ public final class KeyboardDictationCoordinator {
                 captured.cleanup()
             }
         }
-    }
-
-    private func completeUnaryOutcome(
-        _ outcome: DictationOutcome,
-        settings: VoketSettings,
-        editSelection: String?,
-        trailingReplaceTarget: String?,
-        autoSubmitRequested: Bool,
-        sessionToken: UUID,
-        releaseInstant: ContinuousClock.Instant
-    ) {
-        let wasEdit = (editSelection != nil)
-        phase = .idle
-        failedVault.clear()
-        livePreviewText = ""
-        let expectedSel = (trailingReplaceTarget == nil) ? editSelection : nil
-        let safety = canInsertResult(for: sessionToken, expectedSelection: expectedSel)
-        let targetKeyboardType = recordingTargetKeyboardTypeRawValue
-        let appliedDocID = recordingDocumentIdentifier
-        if activeDictationToken == sessionToken {
-            activeDictationToken = nil
-            recordingTargetKeyboardTypeRawValue = nil
-            recordingDocumentIdentifier = nil
-        }
-
-        let textCtx = textContextProvider?()
-        let rawText = outcome.finalText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalText = formatResolvedOutput(
-            rawText,
-            wasEdit: wasEdit,
-            trailingTarget: trailingReplaceTarget,
-            settings: settings,
-            documentContextBeforeInput: textCtx?.documentContextBeforeInput,
-            targetKeyboardType: targetKeyboardType,
-            returnKeyTypeRawValue: textCtx?.returnKeyTypeRawValue
-        )
-        let postStopSec = Double(GeminiLiveTranscribeSession.elapsedMs(since: releaseInstant)) / 1000.0
-        deliverResolvedOutput(
-            finalText: finalText,
-            wasEdit: wasEdit,
-            replacedSelectionText: expectedSel,
-            trailingTarget: trailingReplaceTarget,
-            appliedDocumentIdentifier: appliedDocID,
-            autoSubmitRequested: autoSubmitRequested,
-            returnKeyTypeRawValue: textCtx?.returnKeyTypeRawValue,
-            safety: safety,
-            waitSec: postStopSec,
-            usage: outcome.usage
-        )
     }
 
     private static func durationSeconds(_ duration: Duration) -> Double {

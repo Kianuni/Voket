@@ -17,6 +17,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
     var canAutoSendForActiveHold = false
     var savedLivePreviewText = ""
     var savedLivePreviewIsPlaceholder = true
+    var savedLivePreviewSegments: LivePreviewSegments?
     let holdThresholdSeconds: TimeInterval = 0.35
 
     // Hold-Undo last-utterance voice revision tracking
@@ -161,6 +162,22 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             return
         }
         if coordinator.phase == .idle {
+            if transientCaptionTimer != nil {
+                let hasSelection = currentSelectedText() != nil
+                let rawRestoreInvalidated = coordinator.pendingRawRestore != nil && !coordinator.canExecuteRawRestore(
+                    documentContextBeforeInput: textDocumentProxy.documentContextBeforeInput,
+                    selectedText: currentSelectedText(),
+                    currentDocumentIdentifier: textDocumentProxy.documentIdentifier
+                )
+                let hasUrgentIdleState = !hasFullAccess
+                    || AVAudioApplication.shared.recordPermission != .granted
+                    || coordinator.failedVault.peekValidMeta() != nil
+                if hasSelection || rawRestoreInvalidated || hasUrgentIdleState {
+                    updateIdleHint()
+                }
+                updateUtilityButtons()
+                return
+            }
             updateIdleHint()
             updateUtilityButtons()
         }
@@ -216,10 +233,12 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             guard let self else { return }
             switch newPhase {
             case .loading, .idle:
+                self.savedLivePreviewSegments = nil
                 self.isHandsFreeLocked = false
                 self.resetHeroDragState()
                 self.liveTimerLabel.textColor = self.mutedCaptionColor
             case .startingMic:
+                self.savedLivePreviewSegments = nil
                 self.liveTimerLabel.text = "00:00"
                 self.liveTimerLabel.textColor = self.mutedCaptionColor
                 self.updateUI(statusMessage: nil, animated: true)
@@ -240,13 +259,18 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             guard let self else { return }
             self.savedLivePreviewText = text
             self.savedLivePreviewIsPlaceholder = isPlaceholder
-            guard self.activeDragZone == .none && !self.isCancellingUndoRevise && !self.isTrackpadMode else { return }
-            self.livePreviewLabel.attributedText = nil
-            self.livePreviewLabel.numberOfLines = 2
-            self.livePreviewLabel.textAlignment = .left
-            self.livePreviewLabel.lineBreakMode = .byTruncatingHead
-            self.livePreviewLabel.text = text
-            self.livePreviewLabel.textColor = isPlaceholder ? self.mutedCaptionColor : .label
+            if isPlaceholder || self.savedLivePreviewSegments?.combinedText != text {
+                self.savedLivePreviewSegments = nil
+            }
+            self.renderLivePreview()
+        }
+
+        coordinator.onLivePreviewSegmentsChanged = { [weak self] segments in
+            guard let self else { return }
+            self.savedLivePreviewSegments = segments
+            self.savedLivePreviewText = segments.combinedText
+            self.savedLivePreviewIsPlaceholder = false
+            self.renderLivePreview()
         }
 
         coordinator.onRecordingDurationChanged = { [weak self] seconds in
@@ -521,8 +545,13 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
     @objc func returnButtonTapped() {
         impactLight.impactOccurred()
         textDocumentProxy.insertText("\n")
+        let hadRawRestore = (coordinator.pendingRawRestore != nil)
         coordinator.clearUndo()
-        updateUtilityButtons()
+        if hadRawRestore {
+            updateIdleHint()
+        } else {
+            updateUtilityButtons()
+        }
     }
 
     @objc func dismissKeyboardTapped() {
@@ -545,6 +574,46 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
 
     @objc func retryCaptionTapped() {
         guard coordinator.phase == .idle else { return }
+        if coordinator.pendingRawRestore != nil {
+            if let restored = coordinator.consumeVerifiedRawRestore(
+                documentContextBeforeInput: textDocumentProxy.documentContextBeforeInput,
+                selectedText: currentSelectedText(),
+                currentDocumentIdentifier: textDocumentProxy.documentIdentifier
+            ) {
+                if deleteVerifiedSuffix(restored.insertedText) {
+                    textDocumentProxy.insertText(restored.rawText)
+                    coordinator.recordRawRestoreApplied(
+                        rawText: restored.rawText,
+                        previousPolishedText: restored.insertedText,
+                        documentIdentifier: textDocumentProxy.documentIdentifier
+                    )
+                    impactLight.impactOccurred()
+                    updateUI(
+                        statusMessage: VoketL10n.tr("keyboard.status.restored_raw"),
+                        isError: false,
+                        animated: true,
+                        autoDismissAfter: 2.2
+                    )
+                } else {
+                    notificationHaptic.notificationOccurred(.warning)
+                    updateUI(
+                        statusMessage: VoketL10n.tr("keyboard.status.undo_cursor_moved"),
+                        isError: false,
+                        animated: true,
+                        autoDismissAfter: 2.4
+                    )
+                }
+            } else {
+                notificationHaptic.notificationOccurred(.warning)
+                updateUI(
+                    statusMessage: VoketL10n.tr("keyboard.status.undo_cursor_moved"),
+                    isError: false,
+                    animated: true,
+                    autoDismissAfter: 2.4
+                )
+            }
+            return
+        }
         _ = triggerSavedRetryIfAvailable()
     }
 
@@ -569,8 +638,13 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         }
         impactLight.impactOccurred()
         textDocumentProxy.insertText(" ")
+        let hadRawRestore = (coordinator.pendingRawRestore != nil)
         coordinator.clearUndo()
-        updateUtilityButtons()
+        if hadRawRestore {
+            updateIdleHint()
+        } else {
+            updateUtilityButtons()
+        }
     }
 
     @objc func backspaceTouchDown() {
@@ -606,8 +680,13 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             backspaceDeletedPieces.append(String(lastChar))
         }
         textDocumentProxy.deleteBackward()
+        let hadRawRestore = (coordinator.pendingRawRestore != nil)
         coordinator.noteSingleBackspace()
-        updateUtilityButtons()
+        if hadRawRestore {
+            updateIdleHint()
+        } else {
+            updateUtilityButtons()
+        }
     }
 
     private func startBackspaceRepeat() {

@@ -9,6 +9,32 @@ public struct DictationOutcome: Sendable {
     public let totalMs: Int
     public let providerSummary: String
     public let usage: TokenUsage?
+    public let expandedSnippetTrigger: String?
+    public let didRunCleanup: Bool
+
+    public init(
+        rawTranscript: String,
+        finalText: String,
+        audioSeconds: Double,
+        asrMs: Int,
+        cleanupMs: Int,
+        totalMs: Int,
+        providerSummary: String,
+        usage: TokenUsage?,
+        expandedSnippetTrigger: String? = nil,
+        didRunCleanup: Bool = false
+    ) {
+        self.rawTranscript = rawTranscript
+        self.finalText = finalText
+        self.audioSeconds = audioSeconds
+        self.asrMs = asrMs
+        self.cleanupMs = cleanupMs
+        self.totalMs = totalMs
+        self.providerSummary = providerSummary
+        self.usage = usage
+        self.expandedSnippetTrigger = expandedSnippetTrigger
+        self.didRunCleanup = didRunCleanup
+    }
 }
 
 /// Coordinates PCM trimming, hardware M4A/WAV encoding, Direct/Two-Stage cloud calls, Speak-to-Edit, and history logging.
@@ -76,7 +102,7 @@ public struct CloudDictationPipeline: Sendable {
         }
 
         let parsedVocab = settings.parsedVocabularyDetail
-        let vocabulary = parsedVocab.asrTerms
+        let vocabulary = settings.effectiveASRVocabulary
         let editTarget = selectedTextForEdit?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let composedPrompt = editTarget.isEmpty
             ? settings.composedCleanupSystemPrompt
@@ -93,6 +119,7 @@ public struct CloudDictationPipeline: Sendable {
             let asrUsage: TokenUsage?
             var cleanupModelUsed: String? = nil
             var cleanupUsage: TokenUsage? = nil
+            var expandedSnippetTrigger: String? = nil
 
             switch settings.pipelineMode {
             case .realtimeStreaming:
@@ -133,7 +160,12 @@ public struct CloudDictationPipeline: Sendable {
                         usage = TokenUsage.combine(asrResponse.usage, edited.usage)
                     } else {
                         cleanupMs = 0
-                        finalText = Self.postProcessOutput(rawText)
+                        if let matched = VoiceSnippetMatcher.match(utterance: rawText, in: settings.voiceSnippets) {
+                            finalText = matched.content
+                            expandedSnippetTrigger = matched.trigger
+                        } else {
+                            finalText = Self.postProcessOutput(rawText)
+                        }
                         usage = asrResponse.usage
                     }
                 } else {
@@ -162,7 +194,12 @@ public struct CloudDictationPipeline: Sendable {
                     asrUsage = response.usage
                     cleanupMs = 0
                     rawText = response.text
-                    finalText = Self.postProcessOutput(response.text)
+                    if editTarget.isEmpty, let matched = VoiceSnippetMatcher.match(utterance: rawText, in: settings.voiceSnippets) {
+                        finalText = matched.content
+                        expandedSnippetTrigger = matched.trigger
+                    } else {
+                        finalText = Self.postProcessOutput(response.text)
+                    }
                     usage = response.usage
                 }
 
@@ -208,7 +245,12 @@ public struct CloudDictationPipeline: Sendable {
                     usage = TokenUsage.combine(response.usage, edited.usage)
                 } else {
                     cleanupMs = 0
-                    finalText = Self.postProcessOutput(rawText)
+                    if editTarget.isEmpty, let matched = VoiceSnippetMatcher.match(utterance: rawText, in: settings.voiceSnippets) {
+                        finalText = matched.content
+                        expandedSnippetTrigger = matched.trigger
+                    } else {
+                        finalText = Self.postProcessOutput(rawText)
+                    }
                     usage = response.usage
                 }
 
@@ -230,52 +272,60 @@ public struct CloudDictationPipeline: Sendable {
                 asrUsage = asrResponse.usage
                 rawText = asrResponse.text.trimmingCharacters(in: .whitespacesAndNewlines)
 
-                let trimmedCleanupModel = settings.cleanupModel.trimmingCharacters(in: .whitespacesAndNewlines)
-                let resolvedCleanupModel = trimmedCleanupModel.isEmpty && !editTarget.isEmpty
-                    ? Self.defaultCleanupModel(for: settings.effectiveCleanupProvider, baseURL: settings.effectiveCleanupBaseURL)
-                    : trimmedCleanupModel
-                let bypassShortReply = editTarget.isEmpty
-                    && Self.shouldBypassTwoStageCleanup(rawText: rawText, mappings: parsedVocab.mappings)
-                let mustRunLLM = !editTarget.isEmpty || (settings.enableCleanupInTwoStage && !bypassShortReply)
-                if mustRunLLM, !resolvedCleanupModel.isEmpty, !rawText.isEmpty {
-                    let cleanupStart = ContinuousClock.now
-                    let userInput = editTarget.isEmpty
-                        ? Self.wrapTranscriptForPolish(rawText)
-                        : "【待修改原文】\n<selected_text>\n\(editTarget)\n</selected_text>\n\n【用户口述修改指令】\n<transcript>\n\(rawText)\n</transcript>"
-                    let cleanupResponse = try await client.polishTranscript(
-                        transcript: userInput,
-                        provider: settings.effectiveCleanupProvider,
-                        baseURL: settings.effectiveCleanupBaseURL,
-                        model: resolvedCleanupModel,
-                        apiKey: keys.cleanupKey,
-                        systemPrompt: composedPrompt,
-                        timeoutSeconds: settings.timeoutSeconds
-                    )
-                    cleanupMs = Self.elapsedMs(since: cleanupStart)
-                    cleanupModelUsed = CloudDictationClient.migratedModel(
-                        for: settings.effectiveCleanupProvider,
-                        baseURL: settings.effectiveCleanupBaseURL,
-                        model: resolvedCleanupModel
-                    )
-                    cleanupUsage = cleanupResponse.usage
-                    let cleaned = Self.postProcessOutput(cleanupResponse.text)
-                    if !editTarget.isEmpty {
-                        // Speak-to-Edit MUST never fall back to inserting the raw spoken edit command over selected text
-                        guard !cleaned.isEmpty else {
+                // Match local voice snippets right after Stage 1 ASR to skip Stage 2 LLM latency and tokens completely.
+                if editTarget.isEmpty, let matched = VoiceSnippetMatcher.match(utterance: rawText, in: settings.voiceSnippets) {
+                    cleanupMs = 0
+                    finalText = matched.content
+                    expandedSnippetTrigger = matched.trigger
+                    usage = asrResponse.usage
+                } else {
+                    let trimmedCleanupModel = settings.cleanupModel.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let resolvedCleanupModel = trimmedCleanupModel.isEmpty && !editTarget.isEmpty
+                        ? Self.defaultCleanupModel(for: settings.effectiveCleanupProvider, baseURL: settings.effectiveCleanupBaseURL)
+                        : trimmedCleanupModel
+                    let bypassShortReply = editTarget.isEmpty
+                        && Self.shouldBypassTwoStageCleanup(rawText: rawText, mappings: parsedVocab.mappings)
+                    let mustRunLLM = !editTarget.isEmpty || (settings.enableCleanupInTwoStage && !bypassShortReply)
+                    if mustRunLLM, !resolvedCleanupModel.isEmpty, !rawText.isEmpty {
+                        let cleanupStart = ContinuousClock.now
+                        let userInput = editTarget.isEmpty
+                            ? Self.wrapTranscriptForPolish(rawText)
+                            : "【待修改原文】\n<selected_text>\n\(editTarget)\n</selected_text>\n\n【用户口述修改指令】\n<transcript>\n\(rawText)\n</transcript>"
+                        let cleanupResponse = try await client.polishTranscript(
+                            transcript: userInput,
+                            provider: settings.effectiveCleanupProvider,
+                            baseURL: settings.effectiveCleanupBaseURL,
+                            model: resolvedCleanupModel,
+                            apiKey: keys.cleanupKey,
+                            systemPrompt: composedPrompt,
+                            timeoutSeconds: settings.timeoutSeconds
+                        )
+                        cleanupMs = Self.elapsedMs(since: cleanupStart)
+                        cleanupModelUsed = CloudDictationClient.migratedModel(
+                            for: settings.effectiveCleanupProvider,
+                            baseURL: settings.effectiveCleanupBaseURL,
+                            model: resolvedCleanupModel
+                        )
+                        cleanupUsage = cleanupResponse.usage
+                        let cleaned = Self.postProcessOutput(cleanupResponse.text)
+                        if !editTarget.isEmpty {
+                            // Speak-to-Edit MUST never fall back to inserting the raw spoken edit command over selected text
+                            guard !cleaned.isEmpty else {
+                                throw CloudDictationError.emptyResponse
+                            }
+                            finalText = cleaned
+                        } else {
+                            finalText = cleaned.isEmpty ? Self.postProcessOutput(rawText) : cleaned
+                        }
+                        usage = TokenUsage.combine(asrResponse.usage, cleanupResponse.usage)
+                    } else {
+                        if !editTarget.isEmpty && !rawText.isEmpty {
                             throw CloudDictationError.emptyResponse
                         }
-                        finalText = cleaned
-                    } else {
-                        finalText = cleaned.isEmpty ? Self.postProcessOutput(rawText) : cleaned
+                        cleanupMs = 0
+                        finalText = editTarget.isEmpty ? Self.postProcessOutput(rawText) : ""
+                        usage = asrResponse.usage
                     }
-                    usage = TokenUsage.combine(asrResponse.usage, cleanupResponse.usage)
-                } else {
-                    if !editTarget.isEmpty && !rawText.isEmpty {
-                        throw CloudDictationError.emptyResponse
-                    }
-                    cleanupMs = 0
-                    finalText = editTarget.isEmpty ? Self.postProcessOutput(rawText) : ""
-                    usage = asrResponse.usage
                 }
             }
 
@@ -301,7 +351,9 @@ public struct CloudDictationPipeline: Sendable {
                 cleanupMs: cleanupMs,
                 totalMs: totalMs,
                 providerSummary: summary,
-                usage: usage
+                usage: usage,
+                expandedSnippetTrigger: expandedSnippetTrigger,
+                didRunCleanup: cleanupModelUsed != nil
             )
 
             historyStore.append(

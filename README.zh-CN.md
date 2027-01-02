@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Kianuni/Voket/releases/download/v1.2.3/Voket-v1.2.3-unsigned.ipa"><img src="docs/download-ipa-zh.svg" width="268" height="46" alt="下载 Voket 1.2.3 自签名 IPA"></a><br>
+  <a href="https://github.com/Kianuni/Voket/releases/download/v1.3.0/Voket-v1.3.0-unsigned.ipa"><img src="docs/download-ipa-zh.svg" width="268" height="46" alt="下载 Voket 1.3.0 自签名 IPA"></a><br>
   <sub>iOS 18+ · iPhone · 无签名 arm64 IPA 供自签名安装 · <a href="#快速开始">安装说明</a></sub>
 </p>
 
@@ -28,7 +28,7 @@ Voket 是一个面向个人 iPhone 的开源语音输入法，在 iOS 键盘扩�
 
 ### 方式一：下载无签名 IPA 自签名安装
 
-1. 前往 [Releases](https://github.com/Kianuni/Voket/releases/tag/v1.2.3) 下载 `Voket-v1.2.3-unsigned.ipa`。
+1. 前往 [Releases](https://github.com/Kianuni/Voket/releases/tag/v1.3.0) 下载 `Voket-v1.3.0-unsigned.ipa`。
 2. 使用支持 App Group 权限的证书或工具重签安装（如个人 Apple 开发者证书、付费自签证书配合 Feather / ESign / Sideloadly，或 TrollStore）。注意 7 天免费 Apple ID 会被 iOS 剥离 App Group，导致宿主 App 与键盘扩展无法共享配置。
 3. Voket 运行时会自动从 `embedded.mobileprovision` 读取当前签名的 App Group 与 Keychain 组，重签修改 Bundle ID 或 Team ID 后无需手改 `Info.plist`。
 
@@ -48,12 +48,12 @@ Voket 是一个面向个人 iPhone 的开源语音输入法，在 iOS 键盘扩�
 
 ## 核心能力
 
-- **键盘内免跳转收音**：在键盘扩展内通过常驻热复用的 `AudioWorklet` 直接流式采集 16 kHz PCM，支持按尾音能量自适应收尾（静音松手 0 ms 直发、语中松手保留 120 ms 尾音），支持轻点开关、按住说话与三向单指手势（左滑取消、上滑锁定免提、提交型输入框内右滑直发/直搜）。
-- **紧凑模式切换**：键盘右上角单枚胶囊循环切换当前服务商支持的模式（实时流式、两段式、单次直出），唤起即预热 WebSocket。
+- **键盘内免跳转收音与双色流式预览**：在键盘扩展内通过常驻热复用的 `AudioWorklet` 直接流式采集 16 kHz PCM，支持按尾音能量自适应收尾（静音松手 0 ms 直发、语中松手保留 120 ms 尾音），实时预览区分已定稿（主色）与待定草稿（浅灰），支持轻点开关、按住说话与三向单指手势（左滑取消、上滑锁定免提、提交型输入框内右滑直发/直搜）。
+- **紧凑模式切换与两段式「用原话」恢复**：键盘右上角单枚胶囊循环切换当前服务商支持的模式（实时流式、两段式、单次直出），唤起即预热 WebSocket（阿里云百炼 `qwen-audio-4-asr-streaming` 自动启用近场移动 VAD 与 SMART 口语顺滑）。两段式下若整理模型改动了口述内容，顶栏会提供 4 秒可点击的「用原话」提示，带光标校验一键换回一阶段原话并支持撤销还原。
 - **选区改字与免选区返工**：选中输入框文字后开口改写；刚上屏后无需拖选区，按住左下角撤销键即可对刚说那句话直接口头改写或翻译，短点仍为撤销整句。
 - **134 pt 紧凑双排语音条**：高度约为传统键盘的一半，零多余留白。上排在品牌状态、模式胶囊与毛玻璃实时预览条之间原地变形；下排单手覆盖撤销/长按返工、空格/触控板移光标（支持顶栏放大镜预览，空白处也可横滑）、语音胶囊、两段式长按退格（0.36 秒逐字连删，1.0 秒清空光标前内容并支持撤销恢复）与动态回车键，并自动处理搜索栏去尾句号与英文续说空格。
 - **断网保护与一键重试**：流式断线自动以硬件 `AudioToolbox` 压缩的 ~28 kbps M4A 补发；无网失败时将当次录音暂存于 App Group 缓存（键盘常驻脏内存 `0 KB`，15 分钟自动过期），切网后可一键重试。
-- **逐条热词表、中英双语与内存看门狗**：逐条管理专词（`SwiftPM`）与误听纠错映射（`压某 -> YAML`），宿主 App 与键盘随 iOS 系统语言自动切换简体中文与英文，历史与用量页按各平台官方标准刊例价分币种（`¥` / `$`）估算费用，并在键盘收起时提供 28 MB 主动内存看门狗与 90 秒长录音计时提醒。
+- **热词词典、本地语音短语与内存看门狗**：逐条管理专词（`SwiftPM`）与纠错映射（`压某 -> YAML`），支持最多 32 条本地语音短语（单独说出触发口令即在本地原样展开，正文不发给整理模型，两段式直接跳过第二阶段 LLM），中英双语随系统自动切换，按各平台官方刊例价分币种（`¥` / `$`）估算费用，并提供 28 MB 闲置内存看门狗与 90 秒长录音提醒。
 
 ## 隐私与数据流向
 

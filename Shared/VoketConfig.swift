@@ -224,6 +224,25 @@ public struct VocabularyEntry: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Local voice phrase snippet: speaking the exact `trigger` expands verbatim to `content` locally without sending `content` to any cloud LLM.
+public struct VoiceSnippet: Identifiable, Codable, Equatable, Sendable {
+    public static let maxCount = 32
+    public static let maxTriggerLength = 40
+    public static let maxContentLength = 2_000
+
+    public let id: String
+    public let trigger: String
+    public let content: String
+
+    public init(trigger: String, content: String) {
+        let cleanTrigger = String(trigger.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxTriggerLength))
+        let cleanContent = String(content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxContentLength))
+        self.trigger = cleanTrigger
+        self.content = cleanContent
+        self.id = "snippet:\(VoiceSnippetMatcher.normalize(cleanTrigger))"
+    }
+}
+
 public struct ParsedVocabulary: Equatable, Sendable {
     /// Clean target spellings sent to ASR hotword/corpus bias (never contains the misheard left-hand side).
     public let asrTerms: [String]
@@ -293,6 +312,7 @@ public struct VoketSettings: Codable, Equatable, Sendable {
 
     public var cleanupPrompt: String
     public var customVocabularyText: String
+    public var voiceSnippets: [VoiceSnippet]
     public var timeoutSeconds: Double
     public var appendTrailingSpaceForLatin: Bool
 
@@ -328,6 +348,7 @@ public struct VoketSettings: Codable, Equatable, Sendable {
         cleanupModel: String,
         cleanupPrompt: String,
         customVocabularyText: String,
+        voiceSnippets: [VoiceSnippet] = [],
         timeoutSeconds: Double,
         appendTrailingSpaceForLatin: Bool
     ) {
@@ -344,6 +365,7 @@ public struct VoketSettings: Codable, Equatable, Sendable {
         self.cleanupModel = cleanupModel
         self.cleanupPrompt = cleanupPrompt
         self.customVocabularyText = customVocabularyText
+        self.voiceSnippets = voiceSnippets
         self.timeoutSeconds = timeoutSeconds
         self.appendTrailingSpaceForLatin = appendTrailingSpaceForLatin
     }
@@ -369,6 +391,7 @@ public struct VoketSettings: Codable, Equatable, Sendable {
         let decodedPrompt = try c.decodeIfPresent(String.self, forKey: .cleanupPrompt) ?? Self.defaultCleanupPrompt
         cleanupPrompt = (decodedPrompt == Self.legacyDefaultCleanupPrompt) ? Self.defaultCleanupPrompt : decodedPrompt
         customVocabularyText = try c.decodeIfPresent(String.self, forKey: .customVocabularyText) ?? ""
+        voiceSnippets = Array((try c.decodeIfPresent([VoiceSnippet].self, forKey: .voiceSnippets) ?? []).prefix(VoiceSnippet.maxCount))
         timeoutSeconds = try c.decodeIfPresent(Double.self, forKey: .timeoutSeconds) ?? 30
         appendTrailingSpaceForLatin = try c.decodeIfPresent(Bool.self, forKey: .appendTrailingSpaceForLatin) ?? false
     }
@@ -574,6 +597,25 @@ public struct VoketSettings: Codable, Equatable, Sendable {
     /// Clean ASR target vocabulary (excludes left-hand misheard aliases from `wrong -> right` rules).
     public var parsedVocabulary: [String] {
         parsedVocabularyDetail.asrTerms
+    }
+
+    /// Combined ASR hotword bias terms including both custom vocabulary targets and local voice snippet triggers
+    /// (snippet contents remain strictly local on-device and are never sent to any cloud API).
+    public var effectiveASRVocabulary: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for term in parsedVocabularyDetail.asrTerms {
+            let clean = term.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty, seen.insert(clean.lowercased()).inserted else { continue }
+            result.append(clean)
+        }
+        for snippet in voiceSnippets.prefix(VoiceSnippet.maxCount) {
+            guard !snippet.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let trigger = snippet.trigger.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trigger.isEmpty, seen.insert(trigger.lowercased()).inserted else { continue }
+            result.append(trigger)
+        }
+        return result
     }
 
     public static func parseVocabularyEntries(_ rawText: String) -> [VocabularyEntry] {

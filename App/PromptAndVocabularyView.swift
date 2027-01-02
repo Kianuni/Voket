@@ -7,15 +7,28 @@ struct PromptAndVocabularyView: View {
     @State private var entries: [VocabularyEntry] = []
     @State private var newRightTerm = ""
     @State private var newWrongTerm = ""
+    @State private var newSnippetTrigger = ""
+    @State private var newSnippetContent = ""
     @FocusState private var focusedField: AddField?
 
     private enum AddField {
         case rightTerm
         case wrongTerm
+        case snippetTrigger
+        case snippetContent
     }
 
     private var canAddEntry: Bool {
         !newRightTerm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var canAddSnippet: Bool {
+        let trigger = newSnippetTrigger.trimmingCharacters(in: .whitespacesAndNewlines)
+        let content = newSnippetContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trigger.isEmpty, !content.isEmpty else { return false }
+        let normalizedID = VoiceSnippet(trigger: trigger, content: content).id
+        let isUpdatingExisting = settings.voiceSnippets.contains(where: { $0.id == normalizedID })
+        return isUpdatingExisting || settings.voiceSnippets.count < VoiceSnippet.maxCount
     }
 
     var body: some View {
@@ -87,6 +100,91 @@ struct PromptAndVocabularyView: View {
                 }
             } footer: {
                 Text(VoketL10n.tr("vocab.section_footer"))
+            }
+
+            Section {
+                VStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        TextField(VoketL10n.tr("vocab.snippets_trigger_placeholder"), text: $newSnippetTrigger)
+                            .font(.subheadline)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.next)
+                            .focused($focusedField, equals: .snippetTrigger)
+                            .onSubmit {
+                                focusedField = .snippetContent
+                            }
+
+                        Button {
+                            commitNewSnippet()
+                        } label: {
+                            Text(VoketL10n.tr("vocab.add"))
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(
+                                    Capsule().fill(canAddSnippet ? Color.primary : Color(.tertiarySystemFill))
+                                )
+                                .foregroundStyle(canAddSnippet ? Color(.systemBackground) : Color.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canAddSnippet)
+                    }
+
+                    Divider()
+
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "text.insert")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .padding(.top, 3)
+                        TextField(VoketL10n.tr("vocab.snippets_content_placeholder"), text: $newSnippetContent, axis: .vertical)
+                            .lineLimit(1...4)
+                            .font(.caption)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($focusedField, equals: .snippetContent)
+                    }
+                }
+                .padding(.vertical, 2)
+
+                if settings.voiceSnippets.isEmpty {
+                    Text(VoketL10n.tr("vocab.snippets_empty"))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(settings.voiceSnippets) { snippet in
+                        Button {
+                            newSnippetTrigger = snippet.trigger
+                            newSnippetContent = snippet.content
+                            focusedField = .snippetContent
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(snippet.trigger)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Text(snippet.content)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .onDelete(perform: deleteSnippets)
+                }
+            } header: {
+                HStack {
+                    Text(VoketL10n.tr("vocab.snippets_header"))
+                    Spacer()
+                    Text(VoketL10n.tr("vocab.snippets_count", settings.voiceSnippets.count, VoiceSnippet.maxCount))
+                        .font(.caption)
+                }
+            } footer: {
+                Text(VoketL10n.tr("vocab.snippets_footer"))
             }
 
             Section {
@@ -182,5 +280,31 @@ struct PromptAndVocabularyView: View {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         entries.remove(atOffsets: offsets)
         settings.customVocabularyText = VoketSettings.serializeVocabularyEntries(entries)
+    }
+
+    private func commitNewSnippet() {
+        let item = VoiceSnippet(trigger: newSnippetTrigger, content: newSnippetContent)
+        guard !item.trigger.isEmpty, !item.content.isEmpty else { return }
+
+        var updated = settings.voiceSnippets
+        if let existingIdx = updated.firstIndex(where: { $0.id == item.id }) {
+            updated.remove(at: existingIdx)
+        } else if updated.count >= VoiceSnippet.maxCount {
+            return
+        }
+        updated.insert(item, at: 0)
+
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.snappy(duration: 0.2)) {
+            settings.voiceSnippets = updated
+        }
+        newSnippetTrigger = ""
+        newSnippetContent = ""
+        focusedField = nil
+    }
+
+    private func deleteSnippets(at offsets: IndexSet) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        settings.voiceSnippets.remove(atOffsets: offsets)
     }
 }

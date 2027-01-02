@@ -146,8 +146,10 @@ public enum InsertionSafetyPolicy {
 public enum StandbyPrewarmPolicy {
     public static func fingerprint(for settings: VoketSettings, apiKey: String) -> String {
         let vocabDigest = stableFNV1a64(settings.customVocabularyText)
+        let snippetTriggers = settings.voiceSnippets.map(\.trigger).joined(separator: "\n")
+        let snippetDigest = stableFNV1a64(snippetTriggers)
         let keyTail = apiKey.trimmingCharacters(in: .whitespacesAndNewlines).suffix(6)
-        return "\(settings.pipelineMode.rawValue)|\(settings.asrProvider.rawValue)|\(settings.asrBaseURL)|\(settings.asrModel)|\(settings.enableLiveSmartMode)|\(settings.languageHint)|\(vocabDigest)|\(keyTail)"
+        return "\(settings.pipelineMode.rawValue)|\(settings.asrProvider.rawValue)|\(settings.asrBaseURL)|\(settings.asrModel)|\(settings.enableLiveSmartMode)|\(settings.languageHint)|\(vocabDigest)|\(snippetDigest)|\(keyTail)"
     }
 
     /// Gemini Live binds `sourceText` in its initial WebSocket setup frame so selected-text edits require a fresh socket;

@@ -251,9 +251,7 @@ extension VoketKeyboardViewController {
                 self.resetCancelDragCueStyle()
                 self.resetReturnDragCueStyle()
                 self.livePreviewCard.layer.borderColor = self.subtleBorderColor.cgColor
-                self.livePreviewLabel.attributedText = nil
-                self.livePreviewLabel.text = self.savedLivePreviewText
-                self.livePreviewLabel.textColor = self.savedLivePreviewIsPlaceholder ? self.mutedCaptionColor : .label
+                self.renderLivePreview()
             }
         }
 
@@ -467,10 +465,15 @@ extension VoketKeyboardViewController {
             guard isBackgroundTrackpadPanActive else { return }
             isBackgroundTrackpadPanActive = false
             let moved = trackpadDidMoveCursor
+            let hadRawRestore = (coordinator.pendingRawRestore != nil)
             exitTrackpadMode()
             if moved {
                 coordinator.clearUndo()
-                updateUtilityButtons()
+                if hadRawRestore {
+                    updateIdleHint()
+                } else {
+                    updateUtilityButtons()
+                }
             }
 
         default:
@@ -515,10 +518,15 @@ extension VoketKeyboardViewController {
         spaceTouchStartPoint = nil
         if isTrackpadMode {
             let moved = trackpadDidMoveCursor
+            let hadRawRestore = (coordinator.pendingRawRestore != nil)
             exitTrackpadMode()
             if moved {
                 coordinator.clearUndo()
-                updateUtilityButtons()
+                if hadRawRestore {
+                    updateIdleHint()
+                } else {
+                    updateUtilityButtons()
+                }
             }
             return
         }
