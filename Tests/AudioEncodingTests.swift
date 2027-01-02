@@ -202,4 +202,23 @@ final class AudioEncodingTests: XCTestCase {
         let remainingFiles = (try? FileManager.default.contentsOfDirectory(at: spoolDir, includingPropertiesForKeys: nil)) ?? []
         XCTAssertTrue(remainingFiles.isEmpty)
     }
+
+    func testSIMDScanUnalignedSlicesAndInt16MinBoundaries() {
+        // Test SIMD 32-sample block boundaries, scalar tail, Int16.min (-32768) without overflow, and odd-byte slice alignment
+        let sampleCount = 3_213 // >= 0.20s, non-multiple of 32 so both SIMD and scalar tail execute
+        for targetIdx in [0, 1, 31, 32, 33, 63, 64, sampleCount - 2, sampleCount - 1] {
+            var backing = Data(count: sampleCount * 2 + 1)
+            // Odd slice startIndex = 1 to verify unaligned SIMD loads never trap
+            let byteOffset = 1 + targetIdx * 2
+            let minLE = Int16.min.littleEndian
+            withUnsafeBytes(of: minLE) { raw in
+                backing[byteOffset] = raw[0]
+                backing[byteOffset + 1] = raw[1]
+            }
+            let slice = backing[1..<(1 + sampleCount * 2)]
+            XCTAssertTrue(WAVEncoder.hasAudibleSpeech(slice), "Missed Int16.min at index \(targetIdx)")
+            let trimmed = WAVEncoder.trimmedPCM(slice, silenceThreshold: 220, keepPaddingMs: 0)
+            XCTAssertEqual(trimmed.count, 2, "Expected exact single-sample trim at index \(targetIdx)")
+        }
+    }
 }

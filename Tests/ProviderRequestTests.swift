@@ -313,4 +313,27 @@ final class ProviderRequestTests: XCTestCase {
         XCTAssertNil(paraformerParams["smooth_prompt"])
         XCTAssertNil(paraformerParams["language_hints"])
     }
+
+    func testDirectBase64JSONSplicingMatchesFoundationBitForBit() throws {
+        for length in [0, 1, 2, 3, 4, 5, 6, 15, 16, 17, 63, 64, 65, 1_024, 2_048, 4_097] {
+            var bytes = Data(count: length)
+            for i in 0..<length {
+                bytes[i] = UInt8((i &* 131 &+ 17) & 0xFF)
+            }
+            let expectedB64 = bytes.base64EncodedString()
+
+            let wrapped = CloudDictationClient.makeASCIIWrappedBase64String(prefix: "{\"d\":\"", data: bytes, suffix: "\"}")
+            XCTAssertEqual(wrapped, "{\"d\":\"\(expectedB64)\"}", "Mismatch at length \(length)")
+
+            let token = "__TOK_\(length)__"
+            let payload: [String: Any] = [
+                "prompt": "Line1\n\"quoted\" \\ slash 中文",
+                "audio": "data:audio/wav;base64,\(token)",
+            ]
+            let jsonBytes = try CloudDictationClient.serializeJSON(payload, injectingBase64: bytes, atToken: token)
+            let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: jsonBytes) as? [String: Any])
+            XCTAssertEqual(parsed["prompt"] as? String, "Line1\n\"quoted\" \\ slash 中文")
+            XCTAssertEqual(parsed["audio"] as? String, "data:audio/wav;base64,\(expectedB64)")
+        }
+    }
 }

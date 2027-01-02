@@ -35,11 +35,9 @@ extension CloudDictationClient {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 
-        var body = Data()
+        var body = Data(capacity: audioData.count + 1_024)
         func appendField(_ name: String, value: String) {
-            body.append(Data("--\(boundary)\r\n".utf8))
-            body.append(Data("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".utf8))
-            body.append(Data("\(value)\r\n".utf8))
+            body.append(contentsOf: "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8)
         }
 
         appendField("model", value: model)
@@ -57,11 +55,9 @@ extension CloudDictationClient {
             }
         }
 
-        body.append(Data("--\(boundary)\r\n".utf8))
-        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"dictation.\(fileExtension)\"\r\n".utf8))
-        body.append(Data("Content-Type: \(mimeType)\r\n\r\n".utf8))
+        body.append(contentsOf: "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dictation.\(fileExtension)\"\r\nContent-Type: \(mimeType)\r\n\r\n".utf8)
         body.append(audioData)
-        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        body.append(contentsOf: "\r\n--\(boundary)--\r\n".utf8)
 
         request.httpBody = body
         return request
@@ -92,9 +88,9 @@ extension CloudDictationClient {
         }
 
         request.httpBody = try autoreleasepool {
-            let b64 = wavData.base64EncodedString()
+            let token = "__VOKET_B64_\(UUID().uuidString)__"
             let audioPayload: [String: Any] = [
-                "data": useDataURI ? "data:audio/wav;base64,\(b64)" : b64,
+                "data": useDataURI ? "data:audio/wav;base64,\(token)" : token,
                 "format": "wav",
             ]
 
@@ -126,7 +122,7 @@ extension CloudDictationClient {
                 payload["stream_options"] = ["include_usage": true]
                 payload["modalities"] = ["text"]
             }
-            return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
+            return try Self.serializeJSON(payload, injectingBase64: wavData, atToken: token)
         }
         return request
     }

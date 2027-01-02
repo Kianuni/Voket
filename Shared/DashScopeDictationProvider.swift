@@ -88,6 +88,7 @@ extension CloudDictationClient {
         request.setValue("disable", forHTTPHeaderField: "X-DashScope-SSE")
 
         request.httpBody = try autoreleasepool {
+            let token = "__VOKET_B64_\(UUID().uuidString)__"
             var messages: [[String: Any]] = []
             if !vocabulary.isEmpty {
                 messages.append([
@@ -100,7 +101,7 @@ extension CloudDictationClient {
             messages.append([
                 "role": "user",
                 "content": [
-                    ["audio": "data:\(mimeType);base64,\(audioData.base64EncodedString())"],
+                    ["audio": "data:\(mimeType);base64,\(token)"],
                 ],
             ])
 
@@ -122,7 +123,7 @@ extension CloudDictationClient {
                     "asr_options": asrOptions,
                 ],
             ]
-            return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
+            return try Self.serializeJSON(payload, injectingBase64: audioData, atToken: token)
         }
         return request
     }

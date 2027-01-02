@@ -52,6 +52,7 @@ extension CloudDictationClient {
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
 
         request.httpBody = try autoreleasepool {
+            let token = "__VOKET_B64_\(UUID().uuidString)__"
             var payload: [String: Any] = [
                 "model": model,
                 "system_instruction": systemPrompt,
@@ -63,7 +64,7 @@ extension CloudDictationClient {
                     ],
                     [
                         "type": "audio",
-                        "data": audioData.base64EncodedString(),
+                        "data": token,
                         "mime_type": mimeType,
                     ],
                 ],
@@ -73,7 +74,7 @@ extension CloudDictationClient {
                     "thinking_level": thinkingLevel,
                 ]
             }
-            return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
+            return try Self.serializeJSON(payload, injectingBase64: audioData, atToken: token)
         }
         return request
     }
@@ -125,13 +126,14 @@ extension CloudDictationClient {
         let normalizedMime = (mimeType.lowercased() == "audio/mp4") ? "audio/m4a" : mimeType
 
         request.httpBody = try autoreleasepool {
+            let token = "__VOKET_B64_\(UUID().uuidString)__"
             let payload: [String: Any] = [
                 "model": model,
                 "store": false,
                 "input": [
                     [
                         "type": "audio",
-                        "data": audioData.base64EncodedString(),
+                        "data": token,
                         "mime_type": normalizedMime,
                     ],
                 ],
@@ -139,7 +141,7 @@ extension CloudDictationClient {
                     "transcription_config": transcriptionConfig,
                 ],
             ]
-            return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
+            return try Self.serializeJSON(payload, injectingBase64: audioData, atToken: token)
         }
         return request
     }

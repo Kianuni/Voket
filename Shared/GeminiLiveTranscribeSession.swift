@@ -532,16 +532,11 @@ public final class GeminiLiveTranscribeSession: RealtimeTranscribeSessionProtoco
     }
 
     static func makeAudioPayload(pcmData: Data) throws -> String {
-        let payload: [String: Any] = [
-            "realtimeInput": [
-                "audio": [
-                    "mimeType": "audio/pcm;rate=16000",
-                    "data": pcmData.base64EncodedString(),
-                ],
-            ],
-        ]
-        let data = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
-        return String(decoding: data, as: UTF8.self)
+        CloudDictationClient.makeASCIIWrappedBase64String(
+            prefix: #"{"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=16000","data":""#,
+            data: pcmData,
+            suffix: #""}}}"#
+        )
     }
 
     static func makeAudioStreamEndPayload() -> String {

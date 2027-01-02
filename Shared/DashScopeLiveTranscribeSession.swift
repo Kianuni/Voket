@@ -812,7 +812,11 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
     }
 
     static func makeAudioAppendPayload(pcmData: Data) -> String {
-        "{\"event_id\":\"evt_a\",\"type\":\"input_audio_buffer.append\",\"audio\":\"\(pcmData.base64EncodedString())\"}"
+        CloudDictationClient.makeASCIIWrappedBase64String(
+            prefix: #"{"event_id":"evt_a","type":"input_audio_buffer.append","audio":""#,
+            data: pcmData,
+            suffix: #""}"#
+        )
     }
 
     static func makeSessionFinishPayload() -> String {

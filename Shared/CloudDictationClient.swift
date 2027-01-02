@@ -601,6 +601,126 @@ public struct CloudDictationClient: Sendable {
         return String(data: data.prefix(200), encoding: .utf8) ?? ""
     }
 
+    /// Serializes a small metadata JSON object via `JSONSerialization` and writes Base64-encoded audio bytes
+    /// directly into one pre-sized output buffer in a single pass (zero intermediate Base64 String/Data copies
+    /// and zero `JSONSerialization` character-escaping scans over multi-megabyte audio payloads).
+    static func serializeJSON(
+        _ payload: [String: Any],
+        injectingBase64 audioData: Data,
+        atToken token: String
+    ) throws -> Data {
+        let skeleton = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
+        let tokenBytes = Data(token.utf8)
+        guard let range = skeleton.range(of: tokenBytes) else {
+            return skeleton
+        }
+        let b64Len = ((audioData.count + 2) / 3) * 4
+        let prefixLen = range.lowerBound
+        let suffixLen = skeleton.count - range.upperBound
+        var output = Data(count: prefixLen + b64Len + suffixLen)
+        output.withUnsafeMutableBytes { outRaw in
+            guard let outBase = outRaw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            skeleton.withUnsafeBytes { skelRaw in
+                guard let skelBase = skelRaw.baseAddress else { return }
+                if prefixLen > 0 {
+                    memcpy(outBase, skelBase, prefixLen)
+                }
+                if suffixLen > 0 {
+                    memcpy(outBase.advanced(by: prefixLen + b64Len), skelBase.advanced(by: range.upperBound), suffixLen)
+                }
+            }
+            if !audioData.isEmpty {
+                audioData.withUnsafeBytes { srcRaw in
+                    guard let srcBase = srcRaw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                    encodeBase64Into(src: srcBase, count: audioData.count, dst: outBase.advanced(by: prefixLen))
+                }
+            }
+        }
+        return output
+    }
+
+    /// 4,096-entry (8 KB, L1-resident) 12-bit -> 2-ASCII-byte Base64 lookup table for half-lookup, single-UInt32-store encoding.
+    private static let base64PairTable: ContiguousArray<UInt16> = {
+        let chars = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".utf8)
+        var table = ContiguousArray<UInt16>(repeating: 0, count: 4_096)
+        for i in 0..<64 {
+            let hi = UInt16(chars[i])
+            let base = i << 6
+            for j in 0..<64 {
+                #if _endian(little)
+                table[base | j] = hi | (UInt16(chars[j]) << 8)
+                #else
+                table[base | j] = (hi << 8) | UInt16(chars[j])
+                #endif
+            }
+        }
+        return table
+    }()
+
+    static func encodeBase64Into(src: UnsafePointer<UInt8>, count: Int, dst: UnsafeMutablePointer<UInt8>) {
+        base64PairTable.withUnsafeBufferPointer { tblBuf in
+            guard let tbl = tblBuf.baseAddress else { return }
+            var si = 0
+            var di = 0
+            let fullTriplesEnd = count - (count % 3)
+            while si < fullTriplesEnd {
+                let b0 = Int(src[si])
+                let b1 = Int(src[si &+ 1])
+                let b2 = Int(src[si &+ 2])
+                let lo = UInt32(tbl[(b0 << 4) | (b1 >> 4)])
+                let hi = UInt32(tbl[((b1 & 0x0F) << 8) | b2])
+                #if _endian(little)
+                var word = lo | (hi << 16)
+                #else
+                var word = (lo << 16) | hi
+                #endif
+                memcpy(dst.advanced(by: di), &word, 4)
+                si &+= 3
+                di &+= 4
+            }
+            let rem = count - fullTriplesEnd
+            if rem == 1 {
+                let b0 = Int(src[si])
+                var pair = tbl[b0 << 4]
+                memcpy(dst.advanced(by: di), &pair, 2)
+                dst[di &+ 2] = 0x3D // '='
+                dst[di &+ 3] = 0x3D
+            } else if rem == 2 {
+                let b0 = Int(src[si])
+                let b1 = Int(src[si &+ 1])
+                var pair0 = tbl[(b0 << 4) | (b1 >> 4)]
+                memcpy(dst.advanced(by: di), &pair0, 2)
+                let pair1 = tbl[(b1 & 0x0F) << 8]
+                #if _endian(little)
+                dst[di &+ 2] = UInt8(pair1 & 0xFF)
+                #else
+                dst[di &+ 2] = UInt8(pair1 >> 8)
+                #endif
+                dst[di &+ 3] = 0x3D
+            }
+        }
+    }
+
+    static func makeASCIIWrappedBase64String(prefix: StaticString, data: Data, suffix: StaticString) -> String {
+        let pLen = prefix.utf8CodeUnitCount
+        let sLen = suffix.utf8CodeUnitCount
+        let b64Len = ((data.count + 2) / 3) * 4
+        let total = pLen + b64Len + sLen
+        return String(unsafeUninitializedCapacity: total) { buf in
+            guard let dst = buf.baseAddress else { return 0 }
+            memcpy(dst, prefix.utf8Start, pLen)
+            if !data.isEmpty {
+                data.withUnsafeBytes { raw in
+                    if let src = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) {
+                        encodeBase64Into(src: src, count: data.count, dst: dst.advanced(by: pLen))
+                    }
+                }
+            }
+            memcpy(dst.advanced(by: pLen + b64Len), suffix.utf8Start, sLen)
+            return total
+        }
+    }
+
     // MARK: - Transport
 
     private func perform(_ request: URLRequest, modelLabel: String? = nil) async throws -> Data {

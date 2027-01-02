@@ -37,17 +37,10 @@ public enum WAVEncoder {
         }
         let sampleCount = pcmData.count / bytesPerSample
         guard sampleCount > 0 else { return false }
+        guard minPeakAmplitude > 0 else { return true }
 
         return pcmData.withUnsafeBytes { rawBuffer in
-            let samples = rawBuffer.bindMemory(to: Int16.self)
-            let threshold = Int(minPeakAmplitude)
-            for idx in 0..<sampleCount {
-                let value = Int(Int16(littleEndian: samples[idx]))
-                if abs(value) >= threshold {
-                    return true
-                }
-            }
-            return false
+            findFirstLoudSample(in: rawBuffer, sampleCount: sampleCount, threshold: minPeakAmplitude) != nil
         }
     }
 
@@ -60,28 +53,17 @@ public enum WAVEncoder {
     ) -> Data {
         let sampleCount = pcmData.count / bytesPerSample
         guard sampleCount > 0 else { return pcmData }
+        guard silenceThreshold > 0 else { return pcmData }
 
-        let threshold = Int(silenceThreshold)
         let paddingSamples = max(0, (sampleRate * keepPaddingMs) / 1000)
 
         var firstVoiceSample: Int?
         var lastVoiceSample: Int?
 
         pcmData.withUnsafeBytes { rawBuffer in
-            let samples = rawBuffer.bindMemory(to: Int16.self)
-            for i in 0..<sampleCount {
-                if abs(Int(Int16(littleEndian: samples[i]))) >= threshold {
-                    firstVoiceSample = i
-                    break
-                }
-            }
+            firstVoiceSample = findFirstLoudSample(in: rawBuffer, sampleCount: sampleCount, threshold: silenceThreshold)
             guard firstVoiceSample != nil else { return }
-            for i in stride(from: sampleCount - 1, through: 0, by: -1) {
-                if abs(Int(Int16(littleEndian: samples[i]))) >= threshold {
-                    lastVoiceSample = i
-                    break
-                }
-            }
+            lastVoiceSample = findLastLoudSample(in: rawBuffer, sampleCount: sampleCount, threshold: silenceThreshold)
         }
 
         guard let start = firstVoiceSample, let end = lastVoiceSample, start <= end else {
@@ -100,8 +82,91 @@ public enum WAVEncoder {
         return pcmData[(baseStart + startByte)..<(baseStart + endByte)]
     }
 
-    /// Encodes 16 kHz mono Int16 PCM into compact M4A (AAC-LC ~28 kbps) using Apple's hardware AudioToolbox encoder.
-    /// Shrinks upload payloads ~8–10x vs uncompressed WAV in < 4 ms, cutting mobile & proxy upload latency dramatically.
+    /// NEON SIMD forward peak threshold scan (32 Int16 samples = 64-byte cache line per step on little-endian ARM64).
+    private static func findFirstLoudSample(
+        in rawBuffer: UnsafeRawBufferPointer,
+        sampleCount: Int,
+        threshold: Int16
+    ) -> Int? {
+        #if _endian(little)
+        let pos = SIMD16<Int16>(repeating: threshold)
+        let neg = SIMD16<Int16>(repeating: -threshold)
+        var i = 0
+        let limit32 = sampleCount & ~31
+        while i < limit32 {
+            let v0 = rawBuffer.loadUnaligned(fromByteOffset: i &* 2, as: SIMD16<Int16>.self)
+            let v1 = rawBuffer.loadUnaligned(fromByteOffset: (i &+ 16) &* 2, as: SIMD16<Int16>.self)
+            let m0 = (v0 .>= pos) .| (v0 .<= neg)
+            let m1 = (v1 .>= pos) .| (v1 .<= neg)
+            if any(m0 .| m1) {
+                let end = i &+ 32
+                for j in i..<end {
+                    let s = rawBuffer.loadUnaligned(fromByteOffset: j &* 2, as: Int16.self)
+                    if s >= threshold || s <= -threshold { return j }
+                }
+            }
+            i &+= 32
+        }
+        while i < sampleCount {
+            let s = rawBuffer.loadUnaligned(fromByteOffset: i &* 2, as: Int16.self)
+            if s >= threshold || s <= -threshold { return i }
+            i &+= 1
+        }
+        return nil
+        #else
+        let t = Int(threshold)
+        for i in 0..<sampleCount {
+            let s = Int(Int16(littleEndian: rawBuffer.loadUnaligned(fromByteOffset: i &* 2, as: Int16.self)))
+            if abs(s) >= t { return i }
+        }
+        return nil
+        #endif
+    }
+
+    /// NEON SIMD reverse peak threshold scan (32 Int16 samples = 64-byte cache line per step on little-endian ARM64).
+    private static func findLastLoudSample(
+        in rawBuffer: UnsafeRawBufferPointer,
+        sampleCount: Int,
+        threshold: Int16
+    ) -> Int? {
+        #if _endian(little)
+        let pos = SIMD16<Int16>(repeating: threshold)
+        let neg = SIMD16<Int16>(repeating: -threshold)
+        var i = sampleCount
+        while i >= 32 {
+            let base = i &- 32
+            let v1 = rawBuffer.loadUnaligned(fromByteOffset: (base &+ 16) &* 2, as: SIMD16<Int16>.self)
+            let v0 = rawBuffer.loadUnaligned(fromByteOffset: base &* 2, as: SIMD16<Int16>.self)
+            let m = (v1 .>= pos) .| (v1 .<= neg) .| (v0 .>= pos) .| (v0 .<= neg)
+            if any(m) {
+                var j = i &- 1
+                while j >= base {
+                    let s = rawBuffer.loadUnaligned(fromByteOffset: j &* 2, as: Int16.self)
+                    if s >= threshold || s <= -threshold { return j }
+                    j &-= 1
+                }
+            }
+            i = base
+        }
+        var j = i &- 1
+        while j >= 0 {
+            let s = rawBuffer.loadUnaligned(fromByteOffset: j &* 2, as: Int16.self)
+            if s >= threshold || s <= -threshold { return j }
+            j &-= 1
+        }
+        return nil
+        #else
+        let t = Int(threshold)
+        for i in stride(from: sampleCount - 1, through: 0, by: -1) {
+            let s = Int(Int16(littleEndian: rawBuffer.loadUnaligned(fromByteOffset: i &* 2, as: Int16.self)))
+            if abs(s) >= t { return i }
+        }
+        return nil
+        #endif
+    }
+
+    /// Encodes 16 kHz mono Int16 PCM into compact M4A (AAC-LC ~28 kbps) purely in memory via AudioToolbox callbacks
+    /// (zero temp-file disk I/O syscalls) and strips the muxer `free` padding atom in place.
     public static func encodeM4A(
         pcmData: Data,
         sampleRate: Int = Self.sampleRate,
@@ -110,10 +175,6 @@ public enum WAVEncoder {
         let alignedLength = pcmData.count - (pcmData.count % bytesPerSample)
         guard alignedLength >= bytesPerSample * 160 else { return nil }
         let payload = alignedLength == pcmData.count ? pcmData : pcmData.prefix(alignedLength)
-
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("voket-\(UUID().uuidString).m4a")
-        defer { try? FileManager.default.removeItem(at: tempURL) }
 
         var outputFormat = AudioStreamBasicDescription(
             mSampleRate: Float64(sampleRate),
@@ -127,194 +188,250 @@ public enum WAVEncoder {
             mReserved: 0
         )
 
-        var extFile: ExtAudioFileRef?
-        let createStatus = ExtAudioFileCreateWithURL(
-            tempURL as CFURL,
-            kAudioFileM4AType,
-            &outputFormat,
-            nil,
-            AudioFileFlags.eraseFile.rawValue,
-            &extFile
-        )
-        guard createStatus == noErr, let audioFile = extFile else {
-            return nil
-        }
-
-        var clientFormat = AudioStreamBasicDescription(
-            mSampleRate: Float64(sampleRate),
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
-            mBytesPerPacket: 2,
-            mFramesPerPacket: 1,
-            mBytesPerFrame: 2,
-            mChannelsPerFrame: 1,
-            mBitsPerChannel: 16,
-            mReserved: 0
-        )
-
-        let setClientStatus = ExtAudioFileSetProperty(
-            audioFile,
-            kExtAudioFileProperty_ClientDataFormat,
-            UInt32(MemoryLayout<AudioStreamBasicDescription>.size),
-            &clientFormat
-        )
-        guard setClientStatus == noErr else {
-            ExtAudioFileDispose(audioFile)
-            return nil
-        }
-
-        // Configure target bitrate on underlying AudioConverter and notify ExtAudioFile to reload converter config.
-        var converterRef: AudioConverterRef?
-        var converterSize = UInt32(MemoryLayout<AudioConverterRef?>.size)
-        if ExtAudioFileGetProperty(audioFile, kExtAudioFileProperty_AudioConverter, &converterSize, &converterRef) == noErr,
-           let converter = converterRef {
-            var targetBitRate = bitRate
-            AudioConverterSetProperty(
-                converter,
-                kAudioConverterEncodeBitRate,
-                UInt32(MemoryLayout<UInt32>.size),
-                &targetBitRate
+        let memBuf = MemoryAudioFileBuffer(initialCapacity: max(8_192, alignedLength / 8 + 8_192))
+        return withExtendedLifetime(memBuf) {
+            let clientPtr = Unmanaged.passUnretained(memBuf).toOpaque()
+            var audioFileID: AudioFileID?
+            let afStatus = AudioFileInitializeWithCallbacks(
+                clientPtr,
+                memoryAudioFileReadProc,
+                memoryAudioFileWriteProc,
+                memoryAudioFileGetSizeProc,
+                memoryAudioFileSetSizeProc,
+                kAudioFileM4AType,
+                &outputFormat,
+                .eraseFile,
+                &audioFileID
             )
-            var nullConfig: UnsafeRawPointer? = nil
-            ExtAudioFileSetProperty(
-                audioFile,
-                kExtAudioFileProperty_ConverterConfig,
-                UInt32(MemoryLayout<UnsafeRawPointer?>.size),
-                &nullConfig
-            )
-        }
-
-        let totalFrames = payload.count / bytesPerSample
-        let chunkFrames = 16_384 // Stream 32 KB (1.024s) at a time so CoreAudio converter never spikes heap RAM on 120s clips
-        let writeStatus: OSStatus = payload.withUnsafeBytes { rawBuffer in
-            guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-            var frameOffset = 0
-            while frameOffset < totalFrames {
-                let framesThisChunk = min(chunkFrames, totalFrames - frameOffset)
-                let byteOffset = frameOffset * bytesPerSample
-                let byteCount = framesThisChunk * bytesPerSample
-                let chunkPtr = UnsafeMutableRawPointer(mutating: baseAddress.advanced(by: byteOffset))
-                let audioBuffer = AudioBuffer(
-                    mNumberChannels: 1,
-                    mDataByteSize: UInt32(byteCount),
-                    mData: chunkPtr
-                )
-                var bufferList = AudioBufferList(mNumberBuffers: 1, mBuffers: audioBuffer)
-                let status = ExtAudioFileWrite(audioFile, UInt32(framesThisChunk), &bufferList)
-                if status != noErr {
-                    return status
-                }
-                frameOffset += framesThisChunk
+            guard afStatus == noErr, let afID = audioFileID else {
+                return nil
             }
-            return noErr
-        }
 
-        let disposeStatus = ExtAudioFileDispose(audioFile)
-        guard writeStatus == noErr, disposeStatus == noErr,
-              let rawEncoded = try? Data(contentsOf: tempURL),
-              rawEncoded.count > 64
-        else {
-            return nil
+            var extFile: ExtAudioFileRef?
+            let wrapStatus = ExtAudioFileWrapAudioFileID(afID, true, &extFile)
+            guard wrapStatus == noErr, let audioFile = extFile else {
+                AudioFileClose(afID)
+                return nil
+            }
+
+            var clientFormat = AudioStreamBasicDescription(
+                mSampleRate: Float64(sampleRate),
+                mFormatID: kAudioFormatLinearPCM,
+                mFormatFlags: kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
+                mBytesPerPacket: 2,
+                mFramesPerPacket: 1,
+                mBytesPerFrame: 2,
+                mChannelsPerFrame: 1,
+                mBitsPerChannel: 16,
+                mReserved: 0
+            )
+
+            let setClientStatus = ExtAudioFileSetProperty(
+                audioFile,
+                kExtAudioFileProperty_ClientDataFormat,
+                UInt32(MemoryLayout<AudioStreamBasicDescription>.size),
+                &clientFormat
+            )
+            guard setClientStatus == noErr else {
+                ExtAudioFileDispose(audioFile)
+                AudioFileClose(afID)
+                return nil
+            }
+
+            // Configure target bitrate on underlying AudioConverter and notify ExtAudioFile to reload converter config.
+            var converterRef: AudioConverterRef?
+            var converterSize = UInt32(MemoryLayout<AudioConverterRef?>.size)
+            if ExtAudioFileGetProperty(audioFile, kExtAudioFileProperty_AudioConverter, &converterSize, &converterRef) == noErr,
+               let converter = converterRef {
+                var targetBitRate = bitRate
+                AudioConverterSetProperty(
+                    converter,
+                    kAudioConverterEncodeBitRate,
+                    UInt32(MemoryLayout<UInt32>.size),
+                    &targetBitRate
+                )
+                var quality = UInt32(kAudioConverterQuality_Low)
+                AudioConverterSetProperty(
+                    converter,
+                    kAudioConverterCodecQuality,
+                    UInt32(MemoryLayout<UInt32>.size),
+                    &quality
+                )
+                var nullConfig: UnsafeRawPointer? = nil
+                ExtAudioFileSetProperty(
+                    audioFile,
+                    kExtAudioFileProperty_ConverterConfig,
+                    UInt32(MemoryLayout<UnsafeRawPointer?>.size),
+                    &nullConfig
+                )
+            }
+
+            let totalFrames = payload.count / bytesPerSample
+            let chunkFrames = 16_384 // Stream 32 KB (1.024s) at a time so CoreAudio converter never spikes heap RAM on 120s clips
+            let writeStatus: OSStatus = payload.withUnsafeBytes { rawBuffer in
+                guard let baseAddress = rawBuffer.baseAddress else { return -1 }
+                var frameOffset = 0
+                while frameOffset < totalFrames {
+                    let framesThisChunk = min(chunkFrames, totalFrames - frameOffset)
+                    let byteOffset = frameOffset * bytesPerSample
+                    let byteCount = framesThisChunk * bytesPerSample
+                    let chunkPtr = UnsafeMutableRawPointer(mutating: baseAddress.advanced(by: byteOffset))
+                    let audioBuffer = AudioBuffer(
+                        mNumberChannels: 1,
+                        mDataByteSize: UInt32(byteCount),
+                        mData: chunkPtr
+                    )
+                    var bufferList = AudioBufferList(mNumberBuffers: 1, mBuffers: audioBuffer)
+                    let status = ExtAudioFileWrite(audioFile, UInt32(framesThisChunk), &bufferList)
+                    if status != noErr {
+                        return status
+                    }
+                    frameOffset += framesThisChunk
+                }
+                return noErr
+            }
+
+            let disposeStatus = ExtAudioFileDispose(audioFile)
+            let closeStatus = AudioFileClose(afID)
+            guard writeStatus == noErr, disposeStatus == noErr, closeStatus == noErr, memBuf.data.count > 64 else {
+                return nil
+            }
+            compactISOContainerFreeSpaceInPlace(&memBuf.data)
+            return memBuf.data
         }
-        return compactISOContainerFreeSpace(rawEncoded)
     }
 
-    /// Strips the ~24 KB `free` header-reservation padding box written by CoreAudio's M4A muxer and adjusts
-    /// `stco` / `co64` chunk offsets so short voice commands fit inside a single TCP initial window (~5 KB for 2s).
-    private static func compactISOContainerFreeSpace(_ data: Data) -> Data {
-        func readBE32(_ d: Data, _ o: Int) -> Int {
-            (Int(d[o]) << 24) | (Int(d[o + 1]) << 16) | (Int(d[o + 2]) << 8) | Int(d[o + 3])
+    /// Strips the ~24 KB `free` header-reservation padding box written by CoreAudio's M4A muxer in place
+    /// and adjusts `stco` / `co64` chunk offsets with zero extra heap copies.
+    private static func compactISOContainerFreeSpaceInPlace(_ data: inout Data) {
+        @inline(__always)
+        func readBE32(_ ptr: UnsafePointer<UInt8>, _ o: Int) -> Int {
+            (Int(ptr[o]) << 24) | (Int(ptr[o + 1]) << 16) | (Int(ptr[o + 2]) << 8) | Int(ptr[o + 3])
         }
-        func readBE64(_ d: Data, _ o: Int) -> Int {
-            (readBE32(d, o) << 32) | (readBE32(d, o + 4) & 0xFFFF_FFFF)
+        @inline(__always)
+        func readBE64(_ ptr: UnsafePointer<UInt8>, _ o: Int) -> Int {
+            (readBE32(ptr, o) << 32) | (readBE32(ptr, o + 4) & 0xFFFF_FFFF)
         }
-        func writeBE32(_ d: inout Data, _ o: Int, _ v: Int) {
-            d[o] = UInt8((v >> 24) & 0xFF)
-            d[o + 1] = UInt8((v >> 16) & 0xFF)
-            d[o + 2] = UInt8((v >> 8) & 0xFF)
-            d[o + 3] = UInt8(v & 0xFF)
+        @inline(__always)
+        func writeBE32(_ ptr: UnsafeMutablePointer<UInt8>, _ o: Int, _ v: Int) {
+            ptr[o] = UInt8((v >> 24) & 0xFF)
+            ptr[o + 1] = UInt8((v >> 16) & 0xFF)
+            ptr[o + 2] = UInt8((v >> 8) & 0xFF)
+            ptr[o + 3] = UInt8(v & 0xFF)
         }
-        func writeBE64(_ d: inout Data, _ o: Int, _ v: Int) {
-            writeBE32(&d, o, (v >> 32) & 0xFFFF_FFFF)
-            writeBE32(&d, o + 4, v & 0xFFFF_FFFF)
+        @inline(__always)
+        func writeBE64(_ ptr: UnsafeMutablePointer<UInt8>, _ o: Int, _ v: Int) {
+            writeBE32(ptr, o, (v >> 32) & 0xFFFF_FFFF)
+            writeBE32(ptr, o + 4, v & 0xFFFF_FFFF)
+        }
+        @inline(__always)
+        func fourCC(_ a: UInt8, _ b: UInt8, _ c: UInt8, _ d: UInt8) -> UInt32 {
+            (UInt32(a) << 24) | (UInt32(b) << 16) | (UInt32(c) << 8) | UInt32(d)
+        }
+        let kMoov = fourCC(0x6D, 0x6F, 0x6F, 0x76)
+        let kMdat = fourCC(0x6D, 0x64, 0x61, 0x74)
+        let kFree = fourCC(0x66, 0x72, 0x65, 0x65)
+        let kSkip = fourCC(0x73, 0x6B, 0x69, 0x70)
+        let kStco = fourCC(0x73, 0x74, 0x63, 0x6F)
+        let kCo64 = fourCC(0x63, 0x6F, 0x36, 0x34)
+        let kTrak = fourCC(0x74, 0x72, 0x61, 0x6B)
+        let kMdia = fourCC(0x6D, 0x64, 0x69, 0x61)
+        let kMinf = fourCC(0x6D, 0x69, 0x6E, 0x66)
+        let kStbl = fourCC(0x73, 0x74, 0x62, 0x6C)
+        let kEdts = fourCC(0x65, 0x64, 0x74, 0x73)
+        let kDinf = fourCC(0x64, 0x69, 0x6E, 0x66)
+
+        @inline(__always)
+        func isContainer(_ t: UInt32) -> Bool {
+            t == kMoov || t == kTrak || t == kMdia || t == kMinf || t == kStbl || t == kEdts || t == kDinf
         }
 
-        var atoms: [(type: String, range: Range<Int>)] = []
-        var offset = 0
-        while offset + 8 <= data.count {
-            let size = readBE32(data, offset)
-            guard size >= 8, offset + size <= data.count,
-                  let type = String(data: data[(offset + 4)..<(offset + 8)], encoding: .ascii)
-            else { return data }
-            atoms.append((type, offset..<(offset + size)))
-            offset += size
-        }
+        let totalCount = data.count
+        var newLength = totalCount
 
-        guard offset == data.count,
-              let moovIdx = atoms.firstIndex(where: { $0.type == "moov" }),
-              let mdatIdx = atoms.firstIndex(where: { $0.type == "mdat" }),
-              moovIdx < mdatIdx
-        else { return data }
+        data.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            let ro = UnsafePointer<UInt8>(base)
 
-        var removedBeforeMdat = 0
-        for i in 0..<mdatIdx where atoms[i].type == "free" || atoms[i].type == "skip" {
-            removedBeforeMdat += atoms[i].range.count
-        }
-        guard removedBeforeMdat > 0 else { return data }
-        let oldMdatStart = atoms[mdatIdx].range.lowerBound
+            var atoms: [(type: UInt32, start: Int, end: Int)] = []
+            atoms.reserveCapacity(8)
+            var offset = 0
+            while offset + 8 <= totalCount {
+                let size = readBE32(ro, offset)
+                guard size >= 8, offset + size <= totalCount else { return }
+                let type = UInt32(bitPattern: Int32(truncatingIfNeeded: readBE32(ro, offset + 4)))
+                atoms.append((type, offset, offset + size))
+                offset += size
+            }
+            guard offset == totalCount,
+                  let moovIdx = atoms.firstIndex(where: { $0.type == kMoov }),
+                  let mdatIdx = atoms.firstIndex(where: { $0.type == kMdat }),
+                  moovIdx < mdatIdx
+            else { return }
 
-        var moov = Data(data[atoms[moovIdx].range])
-        let containers: Set<String> = ["moov", "trak", "mdia", "minf", "stbl", "edts", "dinf"]
+            var removedBeforeMdat = 0
+            for i in 0..<mdatIdx where atoms[i].type == kFree || atoms[i].type == kSkip {
+                removedBeforeMdat += (atoms[i].end - atoms[i].start)
+            }
+            guard removedBeforeMdat > 0 else { return }
+            let oldMdatStart = atoms[mdatIdx].start
 
-        func patchChunkOffsets(in range: Range<Int>) -> Bool {
-            var pos = range.lowerBound
-            while pos + 8 <= range.upperBound {
-                let sz = readBE32(moov, pos)
-                guard sz >= 8, pos + sz <= range.upperBound,
-                      let typ = String(data: moov[(pos + 4)..<(pos + 8)], encoding: .ascii)
-                else { return false }
-                if containers.contains(typ) {
-                    if !patchChunkOffsets(in: (pos + 8)..<(pos + sz)) { return false }
-                } else if typ == "stco" {
-                    guard sz >= 16 else { return false }
-                    let count = readBE32(moov, pos + 12)
-                    guard count >= 0, 16 + count * 4 <= sz else { return false }
-                    for idx in 0..<count {
-                        let entryPos = pos + 16 + idx * 4
-                        let oldVal = readBE32(moov, entryPos)
-                        if oldVal >= oldMdatStart {
-                            writeBE32(&moov, entryPos, oldVal - removedBeforeMdat)
+            // Validate and patch stco/co64 inside moov in place
+            func patchChunkOffsets(start: Int, end: Int) -> Bool {
+                var pos = start
+                while pos + 8 <= end {
+                    let sz = readBE32(ro, pos)
+                    guard sz >= 8, pos + sz <= end else { return false }
+                    let typ = UInt32(bitPattern: Int32(truncatingIfNeeded: readBE32(ro, pos + 4)))
+                    if isContainer(typ) {
+                        if !patchChunkOffsets(start: pos + 8, end: pos + sz) { return false }
+                    } else if typ == kStco {
+                        guard sz >= 16 else { return false }
+                        let count = readBE32(ro, pos + 12)
+                        guard count >= 0, 16 + count * 4 <= sz else { return false }
+                        for idx in 0..<count {
+                            let entryPos = pos + 16 + idx * 4
+                            let oldVal = readBE32(ro, entryPos)
+                            if oldVal >= oldMdatStart {
+                                writeBE32(base, entryPos, oldVal - removedBeforeMdat)
+                            }
+                        }
+                    } else if typ == kCo64 {
+                        guard sz >= 16 else { return false }
+                        let count = readBE32(ro, pos + 12)
+                        guard count >= 0, 16 + count * 8 <= sz else { return false }
+                        for idx in 0..<count {
+                            let entryPos = pos + 16 + idx * 8
+                            let oldVal = readBE64(ro, entryPos)
+                            if oldVal >= oldMdatStart {
+                                writeBE64(base, entryPos, oldVal - removedBeforeMdat)
+                            }
                         }
                     }
-                } else if typ == "co64" {
-                    guard sz >= 16 else { return false }
-                    let count = readBE32(moov, pos + 12)
-                    guard count >= 0, 16 + count * 8 <= sz else { return false }
-                    for idx in 0..<count {
-                        let entryPos = pos + 16 + idx * 8
-                        let oldVal = readBE64(moov, entryPos)
-                        if oldVal >= oldMdatStart {
-                            writeBE64(&moov, entryPos, oldVal - removedBeforeMdat)
-                        }
-                    }
+                    pos += sz
                 }
-                pos += sz
+                return true
             }
-            return true
+
+            let moovAtom = atoms[moovIdx]
+            guard patchChunkOffsets(start: moovAtom.start + 8, end: moovAtom.end) else { return }
+
+            // Compact non-free atoms left in place via memmove
+            var writePos = 0
+            for atom in atoms {
+                if atom.type == kFree || atom.type == kSkip { continue }
+                let len = atom.end - atom.start
+                if writePos != atom.start {
+                    memmove(base.advanced(by: writePos), base.advanced(by: atom.start), len)
+                }
+                writePos += len
+            }
+            newLength = writePos
         }
 
-        guard patchChunkOffsets(in: 8..<moov.count) else { return data }
-
-        var compacted = Data(capacity: data.count - removedBeforeMdat)
-        for (idx, atom) in atoms.enumerated() {
-            if atom.type == "free" || atom.type == "skip" { continue }
-            if idx == moovIdx {
-                compacted.append(moov)
-            } else {
-                compacted.append(data[atom.range])
-            }
+        if newLength < data.count {
+            data.count = newLength
         }
-        return compacted
     }
 
     /// Produces compact M4A when supported by the target endpoint, falling back seamlessly to WAV.
@@ -367,6 +484,79 @@ public enum WAVEncoder {
         header.append(payload)
         return header
     }
+}
+
+private final class MemoryAudioFileBuffer {
+    var data: Data
+
+    init(initialCapacity: Int) {
+        self.data = Data(capacity: initialCapacity)
+    }
+}
+
+private func memoryAudioFileReadProc(
+    _ clientData: UnsafeMutableRawPointer,
+    _ inPosition: Int64,
+    _ requestCount: UInt32,
+    _ buffer: UnsafeMutableRawPointer,
+    _ actualCount: UnsafeMutablePointer<UInt32>
+) -> OSStatus {
+    let store = Unmanaged<MemoryAudioFileBuffer>.fromOpaque(clientData).takeUnretainedValue()
+    let pos = Int(inPosition)
+    guard pos >= 0, pos < store.data.count else {
+        actualCount.pointee = 0
+        return kAudioFileEndOfFileError
+    }
+    let toRead = min(Int(requestCount), store.data.count - pos)
+    store.data.withUnsafeBytes { raw in
+        if let src = raw.baseAddress {
+            memcpy(buffer, src.advanced(by: pos), toRead)
+        }
+    }
+    actualCount.pointee = UInt32(toRead)
+    return noErr
+}
+
+private func memoryAudioFileWriteProc(
+    _ clientData: UnsafeMutableRawPointer,
+    _ inPosition: Int64,
+    _ requestCount: UInt32,
+    _ buffer: UnsafeRawPointer,
+    _ actualCount: UnsafeMutablePointer<UInt32>
+) -> OSStatus {
+    let store = Unmanaged<MemoryAudioFileBuffer>.fromOpaque(clientData).takeUnretainedValue()
+    let pos = Int(inPosition)
+    let len = Int(requestCount)
+    guard pos >= 0, len >= 0 else {
+        actualCount.pointee = 0
+        return kAudioFilePositionError
+    }
+    let end = pos + len
+    if end > store.data.count {
+        store.data.count = end
+    }
+    if len > 0 {
+        store.data.withUnsafeMutableBytes { raw in
+            if let dst = raw.baseAddress {
+                memcpy(dst.advanced(by: pos), buffer, len)
+            }
+        }
+    }
+    actualCount.pointee = requestCount
+    return noErr
+}
+
+private func memoryAudioFileGetSizeProc(_ clientData: UnsafeMutableRawPointer) -> Int64 {
+    let store = Unmanaged<MemoryAudioFileBuffer>.fromOpaque(clientData).takeUnretainedValue()
+    return Int64(store.data.count)
+}
+
+private func memoryAudioFileSetSizeProc(_ clientData: UnsafeMutableRawPointer, _ inSize: Int64) -> OSStatus {
+    let store = Unmanaged<MemoryAudioFileBuffer>.fromOpaque(clientData).takeUnretainedValue()
+    let size = Int(inSize)
+    guard size >= 0 else { return kAudioFilePositionError }
+    store.data.count = size
+    return noErr
 }
 
 private extension Data {

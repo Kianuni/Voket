@@ -12,13 +12,16 @@ public enum WebAudioCapturePage {
             window.webkit.messageHandlers.capture.postMessage(message);
           }
         };
-        const encode = bytes => {
-          let binary = '';
-          for (let i = 0; i < bytes.length; i += 0x8000) {
-            binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-          }
-          return btoa(binary);
-        };
+        const hasNativeToBase64 = typeof Uint8Array.prototype.toBase64 === 'function';
+        const encode = hasNativeToBase64
+          ? (bytes => bytes.toBase64())
+          : (bytes => {
+              let binary = '';
+              for (let i = 0; i < bytes.length; i += 0x8000) {
+                binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+              }
+              return btoa(binary);
+            });
 
         // RMS-adaptive post-roll: 0 ms when the last ~96 ms window is already quiet, 120 ms when releasing mid-word.
         window.__voketComputeAdaptivePostRollMs = windowSamples => {
@@ -36,18 +39,29 @@ public enum WebAudioCapturePage {
               this.count = 0;
               this.prevSample = 0;
               this.chunkSize = 512; // 32 ms @ 16 kHz = crisp low-latency cadence
+              this.pool = [];
               this.outBuf = new Int16Array(this.chunkSize);
               this.outIdx = 0;
               this.energyAcc = 0;
               this.energyCount = 0;
               this.flushing = false;
               this.port.onmessage = e => {
-                if (e.data === 'flush') {
+                const msg = e.data;
+                if (msg === 'flush') {
                   this.flushRemaining();
                   this.port.postMessage({ type: 'flushed' });
                   this.flushing = true;
+                } else if (msg && msg.type === 'recycle' && msg.buffer && msg.buffer.byteLength === this.chunkSize * 2 && this.pool.length < 4) {
+                  this.pool.push(msg.buffer);
                 }
               };
+            }
+
+            acquireOutputBuffer() {
+              if (this.pool.length > 0) {
+                return new Int16Array(this.pool.pop());
+              }
+              return new Int16Array(this.chunkSize);
             }
 
             flushRemaining() {
@@ -95,7 +109,7 @@ public enum WebAudioCapturePage {
                     const packet = this.outBuf;
                     const rms = this.energyCount > 0 ? Math.sqrt(this.energyAcc / this.energyCount) : 0;
                     this.port.postMessage({ type: 'pcm', buffer: packet.buffer, rms }, [packet.buffer]);
-                    this.outBuf = new Int16Array(this.chunkSize);
+                    this.outBuf = this.acquireOutputBuffer();
                     this.outIdx = 0;
                     this.energyAcc = 0;
                     this.energyCount = 0;
@@ -378,7 +392,11 @@ public enum WebAudioCapturePage {
                   const msg = ev.data;
                   if (msg.type === 'pcm') {
                     pushRMS(msg.rms || 0);
-                    post({ type: 'audio', data: encode(new Uint8Array(msg.buffer)), rms: msg.rms });
+                    const b64 = encode(new Uint8Array(msg.buffer));
+                    if (!stopping && workletNode && msg.buffer.byteLength === 1024) {
+                      try { workletNode.port.postMessage({ type: 'recycle', buffer: msg.buffer }, [msg.buffer]); } catch (_) {}
+                    }
+                    post({ type: 'audio', data: b64, rms: msg.rms });
                   } else if (msg.type === 'flushed' && workletNode._onFlushed) {
                     workletNode._onFlushed();
                   }
