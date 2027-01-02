@@ -284,3 +284,64 @@ final class WebAudioCaptureTests: XCTestCase {
         XCTAssertEqual(dict["startedLabel"] as? String, "An’s AirPods Pro")
     }
 }
+
+final class Voket132CaptureReviewTests: XCTestCase {
+    @MainActor
+    func testCancelDuringDeviceEnumeration() async throws {
+        let html = WebAudioCapturePage.makeHTML()
+        let start = try XCTUnwrap(html.range(of: "<script>")).upperBound
+        let end = try XCTUnwrap(html.range(of: "</script>")).lowerBound
+        let program = """
+        let enumerations = 0, stopCount = 0, afterCancel = 0, started = 0;
+        let cancelled = false, liveAtCancel = -1, open = 0;
+        const window = { webkit: { messageHandlers: { capture: {
+          postMessage: m => { if (m.type === 'started' || m.type === 'audio') started++; }
+        } } } };
+        const navigator = { mediaDevices: {
+          async enumerateDevices() {
+            enumerations++;
+            if (enumerations === cancelAt) {
+              await Promise.resolve();
+              cancelled = true;
+              window.stopCaptureImmediate();
+              liveAtCancel = open;
+            }
+            return enumerations === 1 ? [] : [{ kind:'audioinput', deviceId:'bt', label:'AirPods Pro' }];
+          },
+          async getUserMedia(options) {
+            if (cancelled) afterCancel++;
+            open++;
+            let ended = false;
+            const t = {label: options.audio.deviceId ? 'AirPods Pro' : 'iPhone Microphone',
+                       stop() { if (!ended) { open--; stopCount++; ended = true; } },
+                       getSettings: () => ({sampleRate:24000})};
+            return {getAudioTracks: () => [t], getTracks: () => [t]};
+          }
+        }};
+        class AudioContext {
+          constructor() { this.sampleRate = 24000; this.state = 'running'; }
+          createGain() { return { gain: {value:0}, connect(){} }; }
+          createMediaStreamSource() { return {connect(){}, disconnect(){}}; }
+          createScriptProcessor() { return {connect(){}, disconnect(){}}; }
+          suspend() { return Promise.resolve(); }
+          resume() { return Promise.resolve(); }
+          close() { return Promise.resolve(); }
+        }
+        \(html[start..<end])
+        await window.startCapture();
+        return [afterCancel, liveAtCancel, open, started, stopCount];
+        """
+        for stage in 1...2 {
+            let cfg = WKWebViewConfiguration()
+            cfg.websiteDataStore = .nonPersistent()
+            let web = WKWebView(frame: .zero, configuration: cfg)
+            let raw = try await web.callAsyncJavaScript(program, arguments: ["cancelAt": stage], in: nil, contentWorld: .page)
+            let counts = try XCTUnwrap(raw as? [Int])
+            print("ENUM_CANCEL stage=\(stage) counts=\(counts)")
+            XCTAssertEqual(counts[0], 0, "No new capture requests after cancellation at stage \(stage)")
+            XCTAssertEqual(counts[1], 0, "Immediately stop existing tracks at stage \(stage)")
+            XCTAssertEqual(counts[2], 0, "No live tracks after startup settles")
+            XCTAssertEqual(counts[3], 0, "No started/audio events")
+        }
+    }
+}

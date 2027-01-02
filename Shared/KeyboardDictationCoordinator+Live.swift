@@ -36,7 +36,7 @@ extension KeyboardDictationCoordinator {
         let snippet = VoiceSnippetMatcher.matchDictation(
             utterance: rawTranscript, isEditing: intent != .dictate, in: settings.voiceSnippets
         )
-        let transcript = snippet == nil
+        let transcript = (intent == .dictate && snippet == nil)
             ? VocabularyAliasReplacer.apply(rawTranscript, mappings: settings.parsedVocabularyDetail.mappings)
             : rawTranscript
         var edit: CloudTextResponse?

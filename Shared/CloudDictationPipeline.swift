@@ -226,14 +226,11 @@ public struct CloudDictationPipeline: Sendable {
             return .snippet(snippet)
         }
 
-        let mappings = settings.parsedVocabularyDetail.mappings
-        let aliasApplied = VocabularyAliasReplacer.apply(transcript, mappings: mappings)
-
         if !editTarget.isEmpty {
-            guard route.needsEditPass else { return .transcript(Self.postProcessOutput(aliasApplied)) }
+            guard route.needsEditPass else { return .transcript(Self.postProcessOutput(transcript)) }
             let started = ContinuousClock.now
             let response = try await applySpeakToEdit(
-                commandText: aliasApplied, selectedText: editTarget, settings: settings, keys: keys
+                commandText: transcript, selectedText: editTarget, settings: settings, keys: keys
             )
             // Two-stage editing consumes the cleaned edit directly. Standalone
             // DashScope responses also pass through normal output formatting.
@@ -245,6 +242,8 @@ public struct CloudDictationPipeline: Sendable {
             ))
         }
 
+        let mappings = settings.parsedVocabularyDetail.mappings
+        let aliasApplied = VocabularyAliasReplacer.apply(transcript, mappings: mappings)
         let model = settings.cleanupModel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard settings.pipelineMode == .twoStage,
               settings.enableCleanupInTwoStage,

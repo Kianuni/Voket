@@ -300,3 +300,56 @@ final class DictationEditingTests: XCTestCase {
         XCTAssertNotNil(fixture.vault.peekValidMeta())
     }
 }
+
+
+final class Voket132EditingReviewTests: XCTestCase {
+    @MainActor
+    func testGeminiEditPreservesUntouchedName() async throws {
+        try await withFixture(preset: .geminiLiveStream) { c, socket, fixture in
+            var settings = c.activeSettings
+            settings.customVocabularyText = "李明 -> 黎明"
+            try fixture.configure(settings)
+            // Gemini Live performs the requested date change and returns the finished text.
+            socket.resultToReturn = LiveTranscribeResult(finalText: "李明周五来", usage: nil, postStopMs: 42)
+            let result = try await submit(c, selection: "李明周三来")
+            guard case .insertedText(let text, false, _, _) = result else { return XCTFail("\(result)") }
+            XCTAssertEqual(fixture.history.loadEntries().first?.rawTranscript, "李明周五来")
+            XCTAssertEqual(text, "李明周五来")
+        }
+    }
+
+    @MainActor
+    func testDashScopeEditKeepsOriginalCommand() async throws {
+        try await withFixture(preset: .dashscopeLiveStream) { c, socket, fixture in
+            var settings = c.activeSettings
+            settings.customVocabularyText = "李明 -> 黎明"
+            try fixture.configure(settings)
+            socket.resultToReturn = LiveTranscribeResult(finalText: "把李明改成小王", usage: nil, postStopMs: 42)
+            fixture.stub { request in
+                let json = try JSONSerialization.jsonObject(with: request.readTestBody())
+                let messages = try XCTUnwrap((json as? [String: Any])?["messages"] as? [[String: Any]])
+                let message = try XCTUnwrap(messages.last { $0["role"] as? String == "user" })
+                let content = try XCTUnwrap(message["content"] as? String)
+                let command = content.components(separatedBy: "<transcript>\n").last?
+                    .components(separatedBy: "\n</transcript>").first
+                XCTAssertEqual(command, "把李明改成小王")
+                return try request.mockSuccess(Data(#"{"choices":[{"message":{"content":"小王周三来"}}]}"#.utf8))
+            }
+            let result = try await submit(c, selection: "李明周三来")
+            guard case .insertedText("小王周三来", false, _, _) = result else { return XCTFail("\(result)") }
+        }
+    }
+
+    @MainActor
+    func testNormalDictationStillUsesAlias() async throws {
+        try await withFixture(preset: .geminiLiveStream) { c, socket, fixture in
+            var settings = c.activeSettings
+            settings.customVocabularyText = "李明 -> 黎明"
+            try fixture.configure(settings)
+            socket.resultToReturn = LiveTranscribeResult(finalText: "李明周五来", usage: nil, postStopMs: 42)
+            let result = try await submit(c)
+            guard case .insertedText(let text, false, _, _) = result else { return XCTFail("\(result)") }
+            XCTAssertEqual(text, "黎明周五来")
+        }
+    }
+}

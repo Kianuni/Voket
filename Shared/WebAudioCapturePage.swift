@@ -250,56 +250,69 @@ public enum WebAudioCapturePage {
           return inputs.find(d => d.deviceId && d.label && !isBuiltInMicLabel(d.label)) || null;
         }
 
-        async function acquireMicStream(audioSession) {
+        async function acquireMicStream(audioSession, isCancelled, registerStream, stopTracks) {
           const baseAudio = {
             channelCount: 1,
             echoCancellation: false,
             noiseSuppression: false,
             autoGainControl: false,
           };
+          if (isCancelled()) return null;
           const preInputs = await listAudioInputs();
+          if (isCancelled()) return null;
           const preExternal = pickExternalMic(preInputs);
           const initialAudio = preExternal
             ? Object.assign({}, baseAudio, { deviceId: { ideal: preExternal.deviceId } })
             : baseAudio;
           const rawConstraints = { audio: initialAudio, video: false };
 
-          let acquired;
+          let acquired = null;
           try {
             acquired = await navigator.mediaDevices.getUserMedia(rawConstraints);
           } catch (primaryErr) {
+            if (isCancelled()) return null;
             if (audioSession) {
               try {
                 audioSession.type = 'play-and-record';
                 acquired = await navigator.mediaDevices.getUserMedia(rawConstraints);
               } catch (_) {}
             }
-            if (!acquired) throw primaryErr;
+            if (!acquired) {
+              if (isCancelled()) return null;
+              throw primaryErr;
+            }
+          }
+          if (!registerStream(acquired)) {
+            return null;
           }
 
           // After permission is active, re-enumerate: if WebKit landed on the built-in mic while
           // AirPods or an external headset is connected, explicitly switch to the external input.
           const postInputs = await listAudioInputs();
+          if (isCancelled()) return null;
           const track = acquired && acquired.getAudioTracks ? acquired.getAudioTracks()[0] : null;
           const micLabel = (track && track.label) ? String(track.label) : '';
           if (isBuiltInMicLabel(micLabel)) {
             const ext = pickExternalMic(postInputs);
             if (ext && ext.deviceId) {
               try {
+                if (isCancelled()) return null;
                 const switched = await navigator.mediaDevices.getUserMedia({
                   audio: Object.assign({}, baseAudio, { deviceId: { exact: ext.deviceId } }),
                   video: false,
                 });
-                if (acquired.getTracks) {
-                  acquired.getTracks().forEach(t => { try { t.stop(); } catch (_) {} });
+                if (!registerStream(switched)) {
+                  return null;
                 }
+                stopTracks(acquired);
                 return switched;
               } catch (_) {
+                if (isCancelled()) return null;
                 // Keep the original working stream if WebKit rejects switching routes.
               }
             }
           }
-          return acquired;
+          return isCancelled() ? null : acquired;
         }
 
         let screenWakeLock = null;
@@ -408,14 +421,15 @@ public enum WebAudioCapturePage {
               try { track.stop(); } catch (_) {}
             });
           };
-          const trackAudioStream = promise => promise.then(s => {
+          const registerStream = s => {
+            if (!s) return false;
             if (stopping) {
               stopTracks(s);
-              return null;
+              return false;
             }
             stream = s;
-            return s;
-          });
+            return true;
+          };
           const trackAudioContext = promise => promise.then(c => {
             if (stopping) {
               if (c && c.state === 'running') c.suspend().catch(() => {});
@@ -427,7 +441,7 @@ public enum WebAudioCapturePage {
 
           try {
             const [mediaStream, warmCtx] = await Promise.all([
-              trackAudioStream(acquireMicStream(audioSession)),
+              acquireMicStream(audioSession, () => stopping, registerStream, stopTracks),
               trackAudioContext(ensureWarmAudioContext()),
             ]);
             if (stopping || !mediaStream || !warmCtx) {
