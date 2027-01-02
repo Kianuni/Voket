@@ -397,143 +397,87 @@ public struct VoketSettings: Codable, Equatable, Sendable {
     }
 
     public static func defaultSettings() -> VoketSettings {
-        var s = VoketSettings(
+        VoketSettings(
             pipelineMode: .realtimeStreaming,
             asrProvider: .gemini,
             asrBaseURL: CloudProviderKind.gemini.defaultBaseURL,
-            asrModel: "gemini-transcribe-live-1",
+            asrModel: ProviderCatalog.geminiLiveModel,
             languageHint: "",
             enableLiveSmartMode: true,
             enableCleanupInTwoStage: true,
             shareProviderForCleanup: true,
             cleanupProvider: .gemini,
             cleanupBaseURL: CloudProviderKind.gemini.defaultBaseURL,
-            cleanupModel: "gemini-3.5-flash-lite",
+            cleanupModel: ProviderCatalog.geminiCleanupModel,
             cleanupPrompt: defaultCleanupPrompt,
             customVocabularyText: "",
             timeoutSeconds: 30,
             appendTrailingSpaceForLatin: false
         )
-        s.applyPreset(.geminiLiveStream)
-        return s
     }
 
     public mutating func applyPreset(_ preset: ProviderPreset) {
+        enableCleanupInTwoStage = true
         switch preset {
         case .geminiLiveStream:
-            pipelineMode = .realtimeStreaming
-            asrProvider = .gemini
-            asrBaseURL = "https://generativelanguage.googleapis.com"
-            asrModel = "gemini-transcribe-live-1"
-            enableLiveSmartMode = true
-            enableCleanupInTwoStage = true
-            shareProviderForCleanup = true
-            cleanupProvider = .gemini
-            cleanupBaseURL = "https://generativelanguage.googleapis.com"
-            cleanupModel = "gemini-3.5-flash-lite"
-
+            selectProvider(.gemini, mode: .realtimeStreaming,
+                           asr: ProviderCatalog.geminiLiveModel, cleanup: ProviderCatalog.geminiCleanupModel)
         case .dashscopeLiveStream:
-            pipelineMode = .realtimeStreaming
-            asrProvider = .dashscope
-            asrBaseURL = "https://dashscope.aliyuncs.com"
-            asrModel = "qwen-audio-4-asr-streaming"
-            enableLiveSmartMode = true
-            enableCleanupInTwoStage = true
-            shareProviderForCleanup = true
-            cleanupProvider = .dashscope
-            cleanupBaseURL = "https://dashscope.aliyuncs.com"
-            cleanupModel = "qwen-flash"
-
+            selectProvider(.dashscope, mode: .realtimeStreaming,
+                           asr: ProviderCatalog.dashScopeLiveModel, cleanup: ProviderCatalog.dashScopeCleanupModel)
         case .siliconFlowSenseVoice:
-            pipelineMode = .twoStage
-            asrProvider = .openAICompatible
-            asrBaseURL = "https://api.siliconflow.cn/v1"
-            asrModel = "FunAudioLLM/SenseVoiceSmall"
-            enableCleanupInTwoStage = true
-            shareProviderForCleanup = true
-            cleanupProvider = .openAICompatible
-            cleanupBaseURL = "https://api.siliconflow.cn/v1"
-            cleanupModel = "Qwen/Qwen2.5-7B-Instruct"
-
+            selectProvider(.openAICompatible,
+                           asr: ProviderCatalog.siliconFlowASRModel, cleanup: ProviderCatalog.siliconFlowCleanupModel)
         case .geminiDirect:
-            pipelineMode = .directMultimodal
-            asrProvider = .gemini
-            asrBaseURL = "https://generativelanguage.googleapis.com"
-            asrModel = "gemini-3.5-flash-lite"
-            enableCleanupInTwoStage = true
-            shareProviderForCleanup = true
-            cleanupProvider = .gemini
-            cleanupBaseURL = "https://generativelanguage.googleapis.com"
-            cleanupModel = "gemini-3.5-flash-lite"
-
+            selectProvider(.gemini, mode: .directMultimodal,
+                           asr: ProviderCatalog.geminiCleanupModel, cleanup: ProviderCatalog.geminiCleanupModel)
         case .geminiTwoStage:
-            pipelineMode = .twoStage
-            asrProvider = .gemini
-            asrBaseURL = "https://generativelanguage.googleapis.com"
-            asrModel = "gemini-transcribe-1"
-            enableCleanupInTwoStage = true
-            shareProviderForCleanup = true
-            cleanupProvider = .gemini
-            cleanupBaseURL = "https://generativelanguage.googleapis.com"
-            cleanupModel = "gemini-helium"
-
-        case .dashscopeBeijing:
-            pipelineMode = .twoStage
-            asrProvider = .dashscope
-            asrBaseURL = "https://dashscope.aliyuncs.com"
-            asrModel = "qwen-audio-4-asr"
-            enableCleanupInTwoStage = true
-            shareProviderForCleanup = true
-            cleanupProvider = .dashscope
-            cleanupBaseURL = "https://dashscope.aliyuncs.com"
-            cleanupModel = "qwen-flash"
-
-        case .dashscopeSingapore:
-            pipelineMode = .twoStage
-            asrProvider = .dashscope
-            asrBaseURL = "https://dashscope-intl.aliyuncs.com"
-            asrModel = "qwen-audio-4-asr"
-            enableCleanupInTwoStage = true
-            shareProviderForCleanup = true
-            cleanupProvider = .dashscope
-            cleanupBaseURL = "https://dashscope-intl.aliyuncs.com"
-            cleanupModel = "qwen-flash"
-
+            selectProvider(.gemini,
+                           asr: ProviderCatalog.geminiASRModel, cleanup: ProviderCatalog.geminiTwoStageCleanupModel)
+        case .dashscopeBeijing, .dashscopeSingapore:
+            let url = preset == .dashscopeSingapore ? "https://dashscope-intl.aliyuncs.com" : CloudProviderKind.dashscope.defaultBaseURL
+            selectProvider(.dashscope, baseURL: url,
+                           asr: ProviderCatalog.dashScopeASRModel, cleanup: ProviderCatalog.dashScopeCleanupModel)
         case .groqFast:
-            pipelineMode = .twoStage
-            asrProvider = .openAICompatible
-            asrBaseURL = "https://api.groq.com/openai/v1"
-            asrModel = "whisper-large-v3-turbo"
-            enableCleanupInTwoStage = true
-            shareProviderForCleanup = true
-            cleanupProvider = .openAICompatible
-            cleanupBaseURL = "https://api.groq.com/openai/v1"
-            cleanupModel = "openai/gpt-oss-20b"
-
+            selectProvider(.openAICompatible, baseURL: "https://api.groq.com/openai/v1",
+                           asr: ProviderCatalog.groqASRModel, cleanup: ProviderCatalog.groqCleanupModel)
         case .openAI:
-            pipelineMode = .twoStage
-            asrProvider = .openAICompatible
-            asrBaseURL = "https://api.openai.com/v1"
-            asrModel = "gpt-4o-mini-transcribe"
-            enableCleanupInTwoStage = true
-            shareProviderForCleanup = true
-            cleanupProvider = .openAICompatible
-            cleanupBaseURL = "https://api.openai.com/v1"
-            cleanupModel = "gpt-4o-mini"
-
+            selectProvider(.openAICompatible, baseURL: "https://api.openai.com/v1",
+                           asr: ProviderCatalog.openAIASRModel, cleanup: ProviderCatalog.openAICleanupModel)
         case .customOpenAI:
-            pipelineMode = .twoStage
-            asrProvider = .openAICompatible
             if asrBaseURL.isEmpty || asrBaseURL.contains("dashscope") || asrBaseURL.contains("googleapis") {
-                asrBaseURL = "https://api.mistral.ai/v1"
-                asrModel = "voxtral-mini-latest"
-                cleanupBaseURL = "https://api.mistral.ai/v1"
-                cleanupModel = "ministral-8b-latest"
+                applyMistralHost()
+            } else {
+                // Preserve custom models and both URLs, including a separate cleanup endpoint.
+                pipelineMode = .twoStage
+                asrProvider = .openAICompatible
+                shareProviderForCleanup = true
+                cleanupProvider = .openAICompatible
             }
-            enableCleanupInTwoStage = true
-            shareProviderForCleanup = true
-            cleanupProvider = .openAICompatible
         }
+    }
+
+    mutating func applyMistralHost() {
+        selectProvider(.openAICompatible, baseURL: "https://api.mistral.ai/v1",
+                       asr: ProviderCatalog.mistralASRModel, cleanup: ProviderCatalog.mistralCleanupModel)
+    }
+
+    private mutating func selectProvider(
+        _ provider: CloudProviderKind,
+        mode: PipelineMode = .twoStage,
+        baseURL: String? = nil,
+        asr: String,
+        cleanup: String
+    ) {
+        pipelineMode = mode
+        if mode == .realtimeStreaming { enableLiveSmartMode = true }
+        asrProvider = provider
+        asrBaseURL = baseURL ?? provider.defaultBaseURL
+        asrModel = asr
+        shareProviderForCleanup = true
+        cleanupProvider = provider
+        cleanupBaseURL = asrBaseURL
+        cleanupModel = cleanup
     }
 
     public var effectiveCleanupProvider: CloudProviderKind {

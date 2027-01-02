@@ -390,7 +390,7 @@ public struct CloudDictationClient: Sendable {
         if settings.pipelineMode == .realtimeStreaming {
             switch settings.asrProvider {
             case .gemini:
-                let model = settings.asrModel.isEmpty ? "gemini-transcribe-live-1" : settings.asrModel
+                let model = settings.asrModel.isEmpty ? ProviderCatalog.geminiLiveModel : settings.asrModel
                 return try await GeminiLiveTranscribeSession.testHandshake(
                     baseURL: settings.asrBaseURL,
                     model: model,
@@ -398,7 +398,7 @@ public struct CloudDictationClient: Sendable {
                     timeoutSeconds: min(settings.timeoutSeconds, 12)
                 )
             case .dashscope:
-                let model = settings.asrModel.isEmpty ? "qwen-audio-4-asr-streaming" : settings.asrModel
+                let model = settings.asrModel.isEmpty ? ProviderCatalog.dashScopeLiveModel : settings.asrModel
                 return try await DashScopeLiveTranscribeSession.testHandshake(
                     baseURL: settings.asrBaseURL,
                     model: model,

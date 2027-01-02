@@ -145,7 +145,7 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
             throw CloudDictationError.missingAPIKey(CloudProviderKind.dashscope.displayName)
         }
         let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedModel = trimmedModel.isEmpty ? "qwen-audio-4-asr-streaming" : trimmedModel
+        let resolvedModel = trimmedModel.isEmpty ? ProviderCatalog.dashScopeLiveModel : trimmedModel
         let proto = Self.selectWireProtocol(model: resolvedModel, baseURL: baseURL)
         let generatedTaskID = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let wsURL = try Self.webSocketURL(baseURL: baseURL, model: resolvedModel, wireProtocol: proto)
@@ -295,7 +295,7 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
         return LiveTranscribeResult(
             finalText: finalText.trimmingCharacters(in: .whitespacesAndNewlines),
             usage: nil,
-            postStopMs: GeminiLiveTranscribeSession.elapsedMs(since: stopStart)
+            postStopMs: stopStart.elapsedMilliseconds
         )
     }
 
@@ -311,7 +311,7 @@ public final class DashScopeLiveTranscribeSession: RealtimeTranscribeSessionProt
     ) async throws -> String {
         let live = DashScopeLiveTranscribeSession()
         let effectiveModel = model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "qwen-audio-4-asr-streaming"
+            ? ProviderCatalog.dashScopeLiveModel
             : model.trimmingCharacters(in: .whitespacesAndNewlines)
         try live.start(baseURL: baseURL, model: effectiveModel, apiKey: apiKey, vocabulary: [], languageHint: "")
 

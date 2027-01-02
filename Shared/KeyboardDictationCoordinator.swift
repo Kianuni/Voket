@@ -26,8 +26,8 @@ public enum CoordinatorCompletionEffect: Equatable, Sendable {
     case cancelledToIdle
 }
 
-/// Pure, zero-UIKit keyboard dictation coordinator managing standby WebSocket prewarming, live streaming,
-/// Speak-to-Edit rewrite, fallback M4A/WAV retry, anti-misinsertion guards, undo state, and segmented latency telemetry.
+/// Owns a single recording. Host app and keyboard effects cross this boundary
+/// through callbacks, keeping the lifecycle independent of UIKit.
 @MainActor
 public final class KeyboardDictationCoordinator {
     public typealias RealtimeSessionFactory = (VoketSettings, String, String?) throws -> (any RealtimeTranscribeSessionProtocol)?
@@ -36,22 +36,20 @@ public final class KeyboardDictationCoordinator {
     public let historyStore: DictationHistoryStore
     public let failedVault: FailedDictationVault
     public let pipeline: CloudDictationPipeline
-    private let realtimeSessionFactory: RealtimeSessionFactory
+    private let standby: RealtimeStandby
+    private let pcmSpool = PCMSpoolBuffer()
 
-    public internal(set) var phase: KeyboardPhase = .loading {
+    public private(set) var phase: KeyboardPhase = .loading {
         didSet {
             if oldValue != phase {
                 onPhaseChanged?(phase)
             }
         }
     }
-    public internal(set) var activeSettings: VoketSettings
-    public internal(set) var lastUndoAction: KeyboardUndoAction?
-    public internal(set) var lastUndoVerification: KeyboardUndoVerification?
-    public internal(set) var lastInsertedUtterance: String?
-    public internal(set) var activeTrailingReplaceTarget: String?
-    public internal(set) var pendingRawRestore: RawTranscriptRestoreState?
+    public private(set) var activeSettings: VoketSettings
     public var autoSubmitReturnOnCompletion = false
+    public var pendingAutoStartAfterCaptureReady = false
+    public var activeTrailingReplaceTarget: String? { recording?.target.intent.trailingTarget }
 
     // Callbacks wired by VoketKeyboardViewController (or unit tests)
     public var onPhaseChanged: ((KeyboardPhase) -> Void)?
@@ -65,35 +63,36 @@ public final class KeyboardDictationCoordinator {
     public var textContextProvider: (() -> (documentContextBeforeInput: String?, returnKeyTypeRawValue: Int?))?
     public var targetIdentityProvider: (() -> (documentIdentifier: UUID?, selectedText: String?))?
 
-    // Active recording & streaming state (disk-spooled via PCMSpoolBuffer so heap PCM stays <= 16 KB)
-    private let pcmSpool = PCMSpoolBuffer()
-    var inFlightSnapshotForCancelSave: MappedPCMSnapshot?
-    var inFlightEditSelectionForCancelSave: String?
-    var inFlightTrailingTargetForCancelSave: String?
-    private var discardCurrentRecording = false
-    public var pendingAutoStartAfterCaptureReady = false
-    var activeDictationToken: UUID?
-    var recordingTargetKeyboardTypeRawValue: Int?
-    var recordingDocumentIdentifier: UUID?
-    var lastAppliedDocumentIdentifier: UUID?
-    var processingTask: Task<Void, Never>?
-    var liveSession: (any RealtimeTranscribeSessionProtocol)?
-    var liveSessionEncounteredError: Error?
-    var livePreviewText = ""
-    var activeSelectedTextForEdit: String?
+    private struct Recording {
+        let target: DictationTarget
+        let tap = ContinuousClock.now
+        var stopped: ContinuousClock.Instant?
+        var micStartupMs: Int?
+        var discarded = false
+    }
 
-    // Segmented latency telemetry timestamps
-    private var tapBeganAt: ContinuousClock.Instant?
-    private var micStartedAt: ContinuousClock.Instant?
-    var stopInitiatedAt: ContinuousClock.Instant?
-    var recordedMicStartupMs: Int?
-    var recordedFirstPartialMs: Int?
+    private struct ActiveStream: Sendable {
+        let session: any RealtimeTranscribeSessionProtocol
+        var previewStart: ContinuousClock.Instant
+        var firstPartialMs: Int?
+        var hasPreview = false
+        var failed = false
 
-    // Standby pre-warmed WebSocket pool (0 ms handshake on tap, 75s idle auto-expiry)
-    private var standbySession: (any RealtimeTranscribeSessionProtocol)?
-    private var standbyFingerprint = ""
-    private var standbyExpiryTask: Task<Void, Never>?
-    private let standbyMaxAgeSeconds: Double = 75.0
+        mutating func notePreview(_ text: String) -> Bool {
+            hasPreview = !text.isEmpty
+            if hasPreview && firstPartialMs == nil {
+                firstPartialMs = previewStart.elapsedMilliseconds
+            }
+            return hasPreview
+        }
+    }
+
+    private var recording: Recording?
+    private var pending: DictationRequest?
+    private(set) var processingTask: Task<Void, Never>?
+    private(set) var activeDictationToken: UUID?
+    private var stream: ActiveStream?
+    var edits = KeyboardEditHistory()
 
     public init(
         configStore: VoketConfigStore = .shared,
@@ -107,57 +106,13 @@ public final class KeyboardDictationCoordinator {
         self.failedVault = failedVault
         self.pipeline = pipeline
         self.activeSettings = configStore.loadSettings()
-        self.realtimeSessionFactory = realtimeSessionFactory ?? Self.defaultRealtimeSessionFactory
+        self.standby = RealtimeStandby(factory: realtimeSessionFactory ?? Self.defaultRealtimeSessionFactory)
     }
 
     deinit {
-        standbyExpiryTask?.cancel()
-        standbySession?.cancel()
         processingTask?.cancel()
-        liveSession?.cancel()
-        inFlightSnapshotForCancelSave?.cleanup()
-    }
-
-    public static func defaultRealtimeSessionFactory(
-        settings: VoketSettings,
-        apiKey: String,
-        sourceText: String?
-    ) throws -> (any RealtimeTranscribeSessionProtocol)? {
-        guard settings.pipelineMode == .realtimeStreaming else { return nil }
-        switch settings.asrProvider {
-        case .gemini:
-            let live = GeminiLiveTranscribeSession()
-            let model = settings.asrModel.isEmpty ? "gemini-transcribe-live-1" : settings.asrModel
-            try live.start(
-                baseURL: settings.asrBaseURL,
-                model: model,
-                apiKey: apiKey,
-                smartMode: settings.enableLiveSmartMode,
-                vocabulary: settings.effectiveASRVocabulary,
-                languageHint: settings.languageHint,
-                sourceText: sourceText
-            )
-            return live
-
-        case .dashscope:
-            let live = DashScopeLiveTranscribeSession()
-            let lowerModel = settings.asrModel.lowercased()
-            let model = (lowerModel.contains("streaming") || lowerModel.contains("realtime"))
-                ? settings.asrModel
-                : "qwen-audio-4-asr-streaming"
-            try live.start(
-                baseURL: settings.asrBaseURL,
-                model: model,
-                apiKey: apiKey,
-                smartMode: settings.enableLiveSmartMode,
-                vocabulary: settings.effectiveASRVocabulary,
-                languageHint: settings.languageHint
-            )
-            return live
-
-        case .openAICompatible:
-            return nil
-        }
+        stream?.session.cancel()
+        pending?.audio.cleanup()
     }
 
     // MARK: - Lifecycle & Prewarming
@@ -196,58 +151,25 @@ public final class KeyboardDictationCoordinator {
             return
         }
 
-        let fp = StandbyPrewarmPolicy.fingerprint(for: settings, apiKey: keys.asrKey)
-        if let existing = standbySession {
-            let age = Self.durationSeconds(existing.createdAt.duration(to: .now))
-            if StandbyPrewarmPolicy.canReuseStandby(
-                provider: settings.asrProvider,
-                selectedSourceText: nil,
-                standbyFingerprint: standbyFingerprint,
-                currentFingerprint: fp,
-                isSessionUsable: existing.isUsableForPrewarm,
-                ageSeconds: age,
-                maxAgeSeconds: standbyMaxAgeSeconds
-            ) {
-                return
-            }
-        }
-
-        tearDownStandbySession()
-        guard let warmed = try? realtimeSessionFactory(settings, keys.asrKey, nil) else {
-            return
-        }
-        standbySession = warmed
-        standbyFingerprint = fp
-
-        let expirySeconds = standbyMaxAgeSeconds
-        standbyExpiryTask = Task<Void, Never> { [weak self] in
-            try? await Task.sleep(for: .seconds(expirySeconds))
-            guard !Task.isCancelled else { return }
-            self?.tearDownStandbySession()
-        }
+        standby.prewarm(settings: settings, apiKey: keys.asrKey)
     }
 
     public func tearDownStandbySession() {
-        standbyExpiryTask?.cancel()
-        standbyExpiryTask = nil
-        standbySession?.cancel()
-        standbySession = nil
-        standbyFingerprint = ""
+        standby.cancel()
     }
 
     public func handleViewWillDisappear(isCapturing: Bool) {
         activeDictationToken = nil
         pendingAutoStartAfterCaptureReady = false
-        pendingRawRestore = nil
+        clearPendingRawRestore()
         tearDownStandbySession()
         if isCapturing {
-            discardCurrentRecording = true
+            recording?.discarded = true
         }
     }
 
     public func handleMemoryWarning() {
-        inFlightSnapshotForCancelSave?.cleanup()
-        inFlightSnapshotForCancelSave = nil
+        releasePendingAudio()
         tearDownStandbySession()
         if phase != .recording {
             pcmSpool.discard()
@@ -268,116 +190,7 @@ public final class KeyboardDictationCoordinator {
         return updated
     }
 
-    // MARK: - Undo & Last-Utterance Revision Tracking
-
-    public func consumeUndo() -> KeyboardUndoAction? {
-        let action = lastUndoAction
-        lastUndoAction = nil
-        lastUndoVerification = nil
-        lastInsertedUtterance = nil
-        pendingRawRestore = nil
-        return action
-    }
-
-    public func canExecuteUndo(
-        documentContextBeforeInput: String?,
-        selectedText: String?,
-        currentDocumentIdentifier: UUID?
-    ) -> Bool {
-        guard let action = lastUndoAction else { return false }
-        let cmd = UndoExecutionPolicy.evaluate(
-            action: action,
-            verification: lastUndoVerification,
-            documentContextBeforeInput: documentContextBeforeInput,
-            selectedText: selectedText,
-            currentDocumentIdentifier: currentDocumentIdentifier
-        )
-        return cmd != .contextMismatch
-    }
-
-    public func consumeVerifiedUndo(
-        documentContextBeforeInput: String?,
-        selectedText: String?,
-        currentDocumentIdentifier: UUID?
-    ) -> VerifiedUndoCommand? {
-        guard let action = lastUndoAction else { return nil }
-        let command = UndoExecutionPolicy.evaluate(
-            action: action,
-            verification: lastUndoVerification,
-            documentContextBeforeInput: documentContextBeforeInput,
-            selectedText: selectedText,
-            currentDocumentIdentifier: currentDocumentIdentifier
-        )
-        lastUndoAction = nil
-        lastUndoVerification = nil
-        lastInsertedUtterance = nil
-        pendingRawRestore = nil
-        return command
-    }
-
-    public func clearUndo() {
-        lastUndoAction = nil
-        lastUndoVerification = nil
-        lastInsertedUtterance = nil
-        pendingRawRestore = nil
-    }
-
-    public func noteSingleBackspace() {
-        lastInsertedUtterance = nil
-        pendingRawRestore = nil
-        if let action = lastUndoAction {
-            let nextAction = action.decrementingAfterSingleBackspace()
-            lastUndoAction = nextAction
-            lastUndoVerification = nextAction == nil ? nil : lastUndoVerification?.decrementingAfterSingleBackspace()
-        }
-    }
-
-    public func recordClearAllUndo(_ clearedText: String, documentIdentifier: UUID? = nil) {
-        lastInsertedUtterance = nil
-        pendingRawRestore = nil
-        guard !clearedText.isEmpty else { return }
-        lastUndoAction = .restoreCleared(text: clearedText)
-        lastUndoVerification = KeyboardUndoVerification(
-            expectedInsertedText: nil,
-            restorePreviousText: nil,
-            documentIdentifier: documentIdentifier ?? targetIdentityProvider?().documentIdentifier
-        )
-    }
-
-    public func resolvableLastUtteranceForRevision(
-        documentContextBeforeInput: String?,
-        hasSelection: Bool
-    ) -> String? {
-        LastUtteranceRevisionPolicy.resolvableTarget(
-            lastInsertedUtterance: lastInsertedUtterance,
-            documentContextBeforeInput: documentContextBeforeInput,
-            hasSelection: hasSelection
-        )
-    }
-
-    public func recordTrailingReplacementApplied(newText: String, replacedSuffix: String, documentIdentifier: UUID? = nil) {
-        pendingRawRestore = nil
-        let docID = documentIdentifier ?? lastAppliedDocumentIdentifier ?? targetIdentityProvider?().documentIdentifier
-        if !newText.isEmpty {
-            lastInsertedUtterance = newText
-            lastUndoAction = .deleteInserted(count: newText.count)
-            lastUndoVerification = KeyboardUndoVerification(
-                expectedInsertedText: newText,
-                restorePreviousText: replacedSuffix,
-                documentIdentifier: docID
-            )
-        } else {
-            lastInsertedUtterance = nil
-            lastUndoAction = .restoreCleared(text: replacedSuffix)
-            lastUndoVerification = KeyboardUndoVerification(
-                expectedInsertedText: nil,
-                restorePreviousText: nil,
-                documentIdentifier: docID
-            )
-        }
-    }
-
-    // MARK: - Recording & Streaming Lifecycle
+    // MARK: - Recording
 
     public func prepareToStartRecording(
         selectedText: String?,
@@ -385,247 +198,116 @@ public final class KeyboardDictationCoordinator {
         trailingReplaceTarget: String? = nil
     ) throws {
         pendingAutoStartAfterCaptureReady = false
-        processingTask?.cancel()
-        processingTask = nil
-        inFlightSnapshotForCancelSave?.cleanup()
-        inFlightSnapshotForCancelSave = nil
-        inFlightEditSelectionForCancelSave = nil
-        inFlightTrailingTargetForCancelSave = nil
+        stopProcessing()
         pcmSpool.resetForNewRecording()
-        discardCurrentRecording = false
         autoSubmitReturnOnCompletion = false
-        pendingRawRestore = nil
-        livePreviewText = ""
-        let trimmedTrailing = trailingReplaceTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        activeTrailingReplaceTarget = trimmedTrailing.isEmpty ? nil : trailingReplaceTarget
-        let effectiveEditSource = activeTrailingReplaceTarget ?? selectedText
-        activeSelectedTextForEdit = effectiveEditSource
-        activeDictationToken = UUID()
-        recordingTargetKeyboardTypeRawValue = targetKeyboardTypeRawValue
-        recordingDocumentIdentifier = targetIdentityProvider?().documentIdentifier
-        liveSessionEncounteredError = nil
-        liveSession?.cancel()
-        liveSession = nil
-
-        tapBeganAt = .now
-        micStartedAt = nil
-        stopInitiatedAt = nil
-        recordedMicStartupMs = nil
-        recordedFirstPartialMs = nil
-
+        clearPendingRawRestore()
+        let intent = DictationIntent(selection: selectedText, trailingTarget: trailingReplaceTarget)
+        let target = makeTarget(intent, keyboardType: targetKeyboardTypeRawValue)
+        let capture = Recording(target: target)
         let settings = reloadActiveSettings()
         let keys = configStore.resolvedAPIKeys(for: settings)
 
-        if let realtime = try takeOrCreateRealtimeSession(
-            settings: settings,
-            apiKey: keys.asrKey,
-            sourceText: effectiveEditSource
-        ) {
-            realtime.onDisplayTextChanged = { [weak self] text, _ in
-                Task { @MainActor in
-                    guard let self, self.liveSession != nil else { return }
-                    self.handleRealtimePartialText(text)
-                }
-            }
-            realtime.onPreviewSegmentsChanged = { [weak self] segments in
-                Task { @MainActor in
-                    guard let self, self.liveSession != nil else { return }
-                    self.handleRealtimePreviewSegments(segments)
-                }
-            }
-            realtime.onError = { [weak self] error in
-                Task { @MainActor in
-                    guard let self else { return }
-                    self.liveSessionEncounteredError = error
-                    coordLog.error("live websocket error: \(error.localizedDescription, privacy: .public)")
-                }
-            }
-            liveSession = realtime
-            if effectiveEditSource != nil && settings.asrProvider != .gemini {
+        if let session = try standby.takeOrCreate(settings: settings, apiKey: keys.asrKey, sourceText: intent.source) {
+            stream = ActiveStream(session: session, previewStart: capture.tap)
+            bindPreview(to: session)
+            if intent != .dictate && settings.asrProvider != .gemini {
                 pipeline.prewarmCleanupEndpoint(settings: settings)
             }
         } else {
             pipeline.prewarm(settings: settings)
         }
-
+        recording = capture
+        activeDictationToken = target.token
         phase = .startingMic
-        let preparingPlaceholder: String
-        if activeTrailingReplaceTarget != nil {
-            preparingPlaceholder = VoketL10n.tr("coordinator.preview.preparing_revise_last")
-        } else if selectedText != nil {
-            preparingPlaceholder = VoketL10n.tr("coordinator.preview.preparing_edit")
-        } else {
-            preparingPlaceholder = VoketL10n.tr("coordinator.preview.preparing")
-        }
-        onLivePreviewChanged?(preparingPlaceholder, true)
+        onLivePreviewChanged?(intent.preparingMessage, true)
         onRecordingDurationChanged?(0)
     }
 
     public func noteCaptureStarted() {
-        guard phase == .startingMic else { return }
-        let now = ContinuousClock.now
-        micStartedAt = now
-        if let tapStart = tapBeganAt {
-            recordedMicStartupMs = GeminiLiveTranscribeSession.elapsedMs(since: tapStart)
-        }
+        guard phase == .startingMic, var capture = recording else { return }
+        stream?.previewStart = .now
+        capture.micStartupMs = capture.tap.elapsedMilliseconds
+        recording = capture
         phase = .recording
-        if livePreviewText.isEmpty {
-            let listeningPlaceholder: String
-            if activeTrailingReplaceTarget != nil {
-                listeningPlaceholder = VoketL10n.tr("coordinator.preview.listening_revise_last")
-            } else if activeSelectedTextForEdit != nil {
-                listeningPlaceholder = VoketL10n.tr("coordinator.preview.listening_edit")
-            } else {
-                listeningPlaceholder = VoketL10n.tr("coordinator.preview.listening")
-            }
-            onLivePreviewChanged?(listeningPlaceholder, true)
+        if stream?.hasPreview != true {
+            onLivePreviewChanged?(capture.target.intent.listeningMessage, true)
         }
         onRecordingDurationChanged?(0)
     }
 
     public func appendCapturedAudio(_ chunk: Data, rms: Float) {
-        guard phase == .recording || phase == .startingMic else { return }
-        if phase == .startingMic {
-            noteCaptureStarted()
-        }
-
-        if pcmSpool.totalByteCount + chunk.count <= WAVEncoder.maxPCMBytes {
-            pcmSpool.append(chunk)
-        } else {
+        if phase == .startingMic { noteCaptureStarted() }
+        guard phase == .recording else { return }
+        guard pcmSpool.totalByteCount + chunk.count <= WAVEncoder.maxPCMBytes else {
             onRequestStopCapture?(false)
             return
         }
-
-        liveSession?.appendPCM(chunk)
+        pcmSpool.append(chunk)
+        stream?.session.appendPCM(chunk)
         onAudioLevelChanged?(rms)
         onRecordingDurationChanged?(WAVEncoder.durationSeconds(pcmByteCount: pcmSpool.totalByteCount))
     }
 
     public func noteStopInitiated() {
-        discardCurrentRecording = false
-        if stopInitiatedAt == nil {
-            stopInitiatedAt = .now
-        }
+        recording?.discarded = false
+        if recording?.stopped == nil { recording?.stopped = .now }
     }
 
     public func discardRecording() {
         guard phase == .recording || phase == .startingMic else { return }
-        discardCurrentRecording = true
+        recording?.discarded = true
         onRequestStopCapture?(true)
     }
 
     public func handleCaptureEnded(_ reason: CaptureEndKind) {
-        if discardCurrentRecording {
-            discardCurrentRecording = false
-            autoSubmitReturnOnCompletion = false
+        guard let capture = recording else { return }
+        recording = nil
+        let autoSubmit = autoSubmitReturnOnCompletion
+        autoSubmitReturnOnCompletion = false
+        if capture.discarded {
             pcmSpool.discard()
-            liveSession?.cancel()
-            liveSession = nil
-            livePreviewText = ""
-            activeSelectedTextForEdit = nil
-            activeTrailingReplaceTarget = nil
-            activeDictationToken = nil
+            stopProcessing()
             phase = .idle
             onCompletion?(.cancelledToIdle)
             return
         }
 
-        let captured = pcmSpool.finalizeMappedSnapshot()
-
-        if stopInitiatedAt == nil {
-            stopInitiatedAt = .now
-        }
-
-        if let activeLive = liveSession {
-            switch reason {
-            case .stoppedByUser:
-                finalizeLiveSession(activeLive, captured: captured)
-            case .interrupted(let detail):
-                coordLog.warning("capture interrupted during live stream: \(detail, privacy: .public)")
-                if !livePreviewText.isEmpty || WAVEncoder.hasAudibleSpeech(captured.data, minDurationSeconds: 0.40) {
-                    finalizeLiveSession(activeLive, captured: captured)
-                } else {
-                    captured.cleanup()
-                    activeLive.cancel()
-                    liveSession = nil
-                    activeSelectedTextForEdit = nil
-                    activeTrailingReplaceTarget = nil
-                    autoSubmitReturnOnCompletion = false
-                    phase = .idle
-                    onCompletion?(.statusNotice(message: VoketL10n.tr("coordinator.error.interrupted", detail), isError: true, autoDismissAfter: nil))
-                }
-            case .failed(let detail):
-                coordLog.error("capture failed during live stream: \(detail, privacy: .public)")
-                captured.cleanup()
-                activeLive.cancel()
-                liveSession = nil
-                activeSelectedTextForEdit = nil
-                activeTrailingReplaceTarget = nil
-                autoSubmitReturnOnCompletion = false
-                phase = .idle
-                onCompletion?(.statusNotice(message: VoketL10n.tr("coordinator.error.mic_start_failed", detail), isError: true, autoDismissAfter: nil))
-            }
-            return
-        }
-
+        let request = DictationRequest(
+            target: capture.target,
+            audio: pcmSpool.finalizeMappedSnapshot(),
+            autoSubmit: autoSubmit,
+            stoppedAt: capture.stopped ?? .now,
+            micStartupMs: capture.micStartupMs
+        )
         switch reason {
         case .stoppedByUser:
-            submitPCM(captured)
+            break
         case .interrupted(let detail):
             coordLog.warning("capture interrupted: \(detail, privacy: .public)")
-            if WAVEncoder.hasAudibleSpeech(captured.data, minDurationSeconds: 0.40) {
-                submitPCM(captured)
-            } else {
-                captured.cleanup()
-                activeSelectedTextForEdit = nil
-                activeTrailingReplaceTarget = nil
-                autoSubmitReturnOnCompletion = false
-                phase = .idle
-                onCompletion?(.statusNotice(message: VoketL10n.tr("coordinator.error.interrupted", detail), isError: true, autoDismissAfter: nil))
+            guard stream?.hasPreview == true || WAVEncoder.hasAudibleSpeech(request.audio.data, minDurationSeconds: 0.40) else {
+                reject(request, message: VoketL10n.tr("coordinator.error.interrupted", detail))
+                return
             }
         case .failed(let detail):
             coordLog.error("capture failed: \(detail, privacy: .public)")
-            captured.cleanup()
-            activeSelectedTextForEdit = nil
-            activeTrailingReplaceTarget = nil
-            autoSubmitReturnOnCompletion = false
-            phase = .idle
-            onCompletion?(.statusNotice(message: VoketL10n.tr("coordinator.error.mic_start_failed", detail), isError: true, autoDismissAfter: nil))
+            reject(request, message: VoketL10n.tr("coordinator.error.mic_start_failed", detail))
+            return
         }
+        startProcessing(request)
     }
 
+    // MARK: - Cancellation and explicit retry
+
     public func cancelInFlightProcessing() {
-        let pendingSnapshot = inFlightSnapshotForCancelSave
-        let pendingEdit = inFlightEditSelectionForCancelSave
-        let pendingTrailing = inFlightTrailingTargetForCancelSave
-        inFlightSnapshotForCancelSave = nil
-        inFlightEditSelectionForCancelSave = nil
-        inFlightTrailingTargetForCancelSave = nil
-
-        processingTask?.cancel()
-        processingTask = nil
-        liveSession?.cancel()
-        liveSession = nil
-        livePreviewText = ""
-        activeSelectedTextForEdit = nil
-        activeTrailingReplaceTarget = nil
-        autoSubmitReturnOnCompletion = false
-        activeDictationToken = nil
-        recordingTargetKeyboardTypeRawValue = nil
-        recordingDocumentIdentifier = nil
+        let cancelled = pending
+        pending = nil
+        stopProcessing()
+        defer { cancelled?.audio.cleanup() }
         phase = .idle
-
-        defer { pendingSnapshot?.cleanup() }
-        if let pendingSnapshot,
-           let meta = failedVault.save(
-               pcmData: pendingSnapshot.data,
-               selectedTextForEdit: pendingEdit,
-               errorSummary: VoketL10n.tr("coordinator.vault.paused_reason"),
-               isTrailingRevision: pendingTrailing != nil,
-               expectedTrailingTarget: pendingTrailing
-           ) {
-            let secs = max(1, Int(meta.audioSeconds.rounded()))
-            onCompletion?(.statusNotice(message: VoketL10n.tr("coordinator.status.paused_saved", secs), isError: true, autoDismissAfter: nil))
+        if let saved = cancelled?.save(in: failedVault, reason: VoketL10n.tr("coordinator.vault.paused_reason")) {
+            let secs = max(1, Int(saved.audioSeconds.rounded()))
+            showError(VoketL10n.tr("coordinator.status.paused_saved", secs))
         } else {
             onCompletion?(.cancelledToIdle)
         }
@@ -636,245 +318,215 @@ public final class KeyboardDictationCoordinator {
         fallbackSelectedText: String?,
         targetKeyboardTypeRawValue: Int?
     ) -> Bool {
-        guard phase == .idle, let snapshot = failedVault.loadSnapshot() else {
-            return false
-        }
-        let editSelection = snapshot.meta.selectedTextForEdit
-        let exactTarget = snapshot.meta.expectedTrailingTarget ?? snapshot.meta.selectedTextForEdit
-        let isPlainDictation = (editSelection == nil)
-            && snapshot.meta.isTrailingRevision != true
-            && (exactTarget?.isEmpty ?? true)
-        let hasFallbackSelection = !(fallbackSelectedText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        let hasLiveSelection = !(targetIdentityProvider?().selectedText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        if isPlainDictation && (hasFallbackSelection || hasLiveSelection) {
-            onCompletion?(
-                .statusNotice(
-                    message: VoketL10n.tr("coordinator.status.retry_clear_selection"),
-                    isError: true,
-                    autoDismissAfter: nil
-                )
-            )
+        guard phase == .idle, let snapshot = failedVault.loadSnapshot() else { return false }
+        let currentSelection = targetIdentityProvider?().selectedText
+        let intent = DictationIntent.retry(
+            snapshot.meta,
+            hasSelection: fallbackSelectedText != nil,
+            contextBeforeInput: textContextProvider?().documentContextBeforeInput
+        )
+        if intent == .dictate, [fallbackSelectedText, currentSelection].contains(where: {
+            !($0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }) {
+            showError(VoketL10n.tr("coordinator.status.retry_clear_selection"))
+            // Consume the tap so the shared space/retry button does not insert a space.
             return true
         }
-        tapBeganAt = nil
-        micStartedAt = nil
-        recordedMicStartupMs = nil
-        recordedFirstPartialMs = nil
-        stopInitiatedAt = .now
+        clearPendingRawRestore()
         autoSubmitReturnOnCompletion = false
-        pendingRawRestore = nil
-        activeDictationToken = UUID()
-        recordingTargetKeyboardTypeRawValue = targetKeyboardTypeRawValue
-        recordingDocumentIdentifier = targetIdentityProvider?().documentIdentifier
-        if snapshot.meta.isTrailingRevision == true, let exactTarget, !exactTarget.isEmpty {
-            activeTrailingReplaceTarget = exactTarget
-        } else if let exactTarget,
-                  !exactTarget.isEmpty,
-                  fallbackSelectedText == nil,
-                  textContextProvider?().documentContextBeforeInput?.hasSuffix(exactTarget) == true {
-            activeTrailingReplaceTarget = exactTarget
-        } else {
-            activeTrailingReplaceTarget = nil
-        }
-        submitPCM(MappedPCMSnapshot(data: snapshot.pcmData), explicitEditSelection: editSelection)
+        let target = makeTarget(intent, keyboardType: targetKeyboardTypeRawValue)
+        activeDictationToken = target.token
+        startProcessing(DictationRequest(
+            target: target,
+            audio: MappedPCMSnapshot(data: snapshot.pcmData),
+            autoSubmit: false,
+            stoppedAt: .now,
+            micStartupMs: nil
+        ))
         return true
     }
 
-    // MARK: - Private Pipeline & Streaming Finalization
-
-    private func handleRealtimePartialText(_ rawText: String) {
-        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        livePreviewText = trimmed
-        guard !trimmed.isEmpty else { return }
-        if recordedFirstPartialMs == nil {
-            let ref = micStartedAt ?? tapBeganAt
-            if let ref {
-                recordedFirstPartialMs = GeminiLiveTranscribeSession.elapsedMs(since: ref)
-            }
-        }
-        onLivePreviewChanged?(trimmed, false)
+    func revokeInsertion(for target: DictationTarget) {
+        if activeDictationToken == target.token { activeDictationToken = nil }
     }
 
-    private func handleRealtimePreviewSegments(_ segments: LivePreviewSegments) {
-        let combined = segments.combinedText
-        livePreviewText = combined
-        guard !combined.isEmpty else { return }
-        if recordedFirstPartialMs == nil {
-            let ref = micStartedAt ?? tapBeganAt
-            if let ref {
-                recordedFirstPartialMs = GeminiLiveTranscribeSession.elapsedMs(since: ref)
-            }
-        }
-        onLivePreviewSegmentsChanged?(segments)
-    }
-
-    private func takeOrCreateRealtimeSession(
-        settings: VoketSettings,
-        apiKey: String,
-        sourceText: String?
-    ) throws -> (any RealtimeTranscribeSessionProtocol)? {
-        let trimmedSource = sourceText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if let warm = standbySession,
-           StandbyPrewarmPolicy.canReuseStandby(
-               provider: settings.asrProvider,
-               selectedSourceText: trimmedSource,
-               standbyFingerprint: standbyFingerprint,
-               currentFingerprint: StandbyPrewarmPolicy.fingerprint(for: settings, apiKey: apiKey),
-               isSessionUsable: warm.isUsableForPrewarm,
-               ageSeconds: Self.durationSeconds(warm.createdAt.duration(to: .now)),
-               maxAgeSeconds: standbyMaxAgeSeconds
-           ) {
-            standbySession = nil
-            standbyFingerprint = ""
-            standbyExpiryTask?.cancel()
-            standbyExpiryTask = nil
-            return warm
-        }
-        tearDownStandbySession()
-        return try realtimeSessionFactory(
-            settings,
-            apiKey,
-            trimmedSource.isEmpty ? nil : trimmedSource
+    private func makeTarget(_ intent: DictationIntent, keyboardType: Int?) -> DictationTarget {
+        DictationTarget(
+            intent: intent,
+            keyboardType: keyboardType,
+            documentID: targetIdentityProvider?().documentIdentifier
         )
     }
 
-    func canInsertResult(for sessionToken: UUID, expectedSelection: String? = nil) -> (allowed: Bool, hasWindow: Bool) {
-        let ctx = insertionContextProvider?() ?? (hasWindow: true, isSecureTextEntry: false, currentKeyboardTypeRawValue: recordingTargetKeyboardTypeRawValue)
-        let identity = targetIdentityProvider?()
-        let allowed = InsertionSafetyPolicy.canInsert(
-            hasWindow: ctx.hasWindow,
-            activeToken: activeDictationToken,
-            expectedToken: sessionToken,
-            isSecureTextEntry: ctx.isSecureTextEntry,
-            expectedKeyboardTypeRawValue: recordingTargetKeyboardTypeRawValue,
-            currentKeyboardTypeRawValue: ctx.currentKeyboardTypeRawValue,
-            expectedDocumentIdentifier: recordingDocumentIdentifier,
-            currentDocumentIdentifier: identity?.documentIdentifier,
-            expectedSelectedText: expectedSelection,
-            currentSelectedText: identity?.selectedText,
-            enforceSelectionMatch: targetIdentityProvider != nil
-        )
-        return (allowed, ctx.hasWindow)
-    }
+    // MARK: - One processing task per recording, including an optional HTTP fallback
 
-    func submitPCM(
-        _ captured: MappedPCMSnapshot,
-        explicitEditSelection: String? = nil,
-        explicitTrailingReplaceTarget: String? = nil,
-        isAutoFallback: Bool = false,
-        inheritedSessionToken: UUID? = nil
-    ) {
-        let editSelection = explicitEditSelection ?? activeSelectedTextForEdit
-        let trailingTarget = explicitTrailingReplaceTarget ?? activeTrailingReplaceTarget
-        let autoSubmit = autoSubmitReturnOnCompletion
-        activeSelectedTextForEdit = nil
-        activeTrailingReplaceTarget = nil
-        autoSubmitReturnOnCompletion = false
-
-        guard WAVEncoder.hasAudibleSpeech(captured.data) else {
-            captured.cleanup()
+    private func startProcessing(_ request: DictationRequest) {
+        let audible = WAVEncoder.hasAudibleSpeech(request.audio.data)
+        guard audible || stream?.hasPreview == true else {
+            request.audio.cleanup()
+            stopProcessing()
             phase = .idle
-            onCompletion?(.statusNotice(message: VoketL10n.tr("coordinator.status.no_speech"), isError: false, autoDismissAfter: 2.2))
+            onCompletion?(.statusNotice(
+                message: VoketL10n.tr("coordinator.status.no_speech"), isError: false, autoDismissAfter: 2.2
+            ))
             return
         }
 
-        let settings = reloadActiveSettings()
-        guard settings.hasValidASREndpoint else {
-            stashFailedRecordingAndNotify(
-                pcm: captured.data,
-                editSelection: editSelection,
-                trailingTarget: trailingTarget,
-                errorMessage: CloudDictationError.invalidEndpoint(settings.asrBaseURL.isEmpty ? "URL" : settings.asrBaseURL).localizedDescription
-            )
-            captured.cleanup()
-            return
-        }
-        let keys = configStore.resolvedAPIKeys(for: settings)
-
-        inFlightSnapshotForCancelSave = captured
-        inFlightEditSelectionForCancelSave = editSelection
-        inFlightTrailingTargetForCancelSave = trailingTarget
-        phase = .processing
-
-        if isAutoFallback {
-            onLivePreviewChanged?(VoketL10n.tr("coordinator.preview.fallback_retrying"), true)
-        } else if trailingTarget != nil {
-            onLivePreviewChanged?(VoketL10n.tr("coordinator.preview.revising_last"), true)
-        } else if editSelection != nil {
-            onLivePreviewChanged?(VoketL10n.tr("coordinator.preview.editing_selection"), true)
-        } else {
-            onLivePreviewChanged?(
-                VoketL10n.tr(settings.pipelineMode == .directMultimodal ? "coordinator.preview.polishing" : "coordinator.preview.transcribing"),
-                true
-            )
-        }
-
-        // Auto-fallback MUST NEVER resurrect or replace an invalidated `activeDictationToken`.
-        let sessionToken: UUID
-        if isAutoFallback {
-            sessionToken = inheritedSessionToken ?? UUID()
-        } else {
-            sessionToken = activeDictationToken ?? UUID()
-            activeDictationToken = sessionToken
-        }
-        let capturedMicMs = recordedMicStartupMs
-        let releaseInstant = stopInitiatedAt ?? .now
-
-        processingTask?.cancel()
+        let session = stream?.session
+        let settings = session == nil ? reloadActiveSettings() : activeSettings
+        let skipStream = stream?.failed == true && audible
+        pending = request
         processingTask = Task { [weak self] in
-            guard let self else {
-                captured.cleanup()
-                return
-            }
+            guard let self, !Task.isCancelled else { return }
             do {
-                let outcome = try await self.pipeline.process(
-                    pcmData: captured.data,
-                    settings: settings,
-                    keys: keys,
-                    selectedTextForEdit: editSelection,
-                    micStartupMs: capturedMicMs,
-                    stopInitiatedAt: releaseInstant
-                )
-                guard !Task.isCancelled else { return }
-                self.inFlightSnapshotForCancelSave = nil
-                self.inFlightEditSelectionForCancelSave = nil
-                self.inFlightTrailingTargetForCancelSave = nil
-                captured.cleanup()
-                self.completeUnaryOutcome(
-                    outcome,
-                    settings: settings,
-                    editSelection: editSelection,
-                    trailingReplaceTarget: trailingTarget,
-                    autoSubmitRequested: autoSubmit,
-                    sessionToken: sessionToken,
-                    releaseInstant: releaseInstant
-                )
-            } catch is CancellationError {
-                if self.inFlightSnapshotForCancelSave != nil {
-                    self.inFlightSnapshotForCancelSave = nil
-                    captured.cleanup()
+                if let session, !skipStream,
+                   let result = try await self.resolveStream(session, request: request, settings: settings) {
+                    try Task.checkCancellation()
+                    self.completeStream(result, request: request, settings: settings)
+                } else {
+                    try Task.checkCancellation()
+                    let fallback = session != nil
+                    if fallback { self.closeStream() }
+                    let uploadSettings = fallback ? self.reloadActiveSettings() : settings
+                    let outcome = try await self.upload(request, settings: uploadSettings, fallback: fallback)
+                    try Task.checkCancellation()
+                    self.finishProcessing()
+                    self.deliver(outcome, for: request, settings: uploadSettings)
                 }
-                self.inFlightEditSelectionForCancelSave = nil
-                self.inFlightTrailingTargetForCancelSave = nil
-                self.phase = .idle
-                self.onCompletion?(.cancelledToIdle)
             } catch {
+                // User cancellation already detached this request. A late result
+                // cannot release audio or reset the phase of a newer recording.
                 guard !Task.isCancelled else { return }
-                self.inFlightSnapshotForCancelSave = nil
-                self.inFlightEditSelectionForCancelSave = nil
-                self.inFlightTrailingTargetForCancelSave = nil
-                self.stashFailedRecordingAndNotify(
-                    pcm: captured.data,
-                    editSelection: editSelection,
-                    trailingTarget: trailingTarget,
-                    errorMessage: error.localizedDescription
-                )
-                captured.cleanup()
+                self.revokeInsertion(for: request.target)
+                self.finishProcessing()
+                if error is CancellationError {
+                    self.onCompletion?(.cancelledToIdle)
+                } else {
+                    self.reportFailure(error, for: request)
+                }
             }
+        }
+        phase = .processing
+        if let stream, !stream.hasPreview && !skipStream {
+            showFinalizingPreview(for: request.target.intent)
         }
     }
 
-    private static func durationSeconds(_ duration: Duration) -> Double {
-        Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+    private func completeStream(_ result: DictationRecord, request: DictationRequest, settings: VoketSettings) {
+        // Sample while the recording is still mapped, before the keyboard can prewarm again.
+        let telemetry = DictationTelemetry(
+            micStartupMs: request.micStartupMs,
+            firstPartialMs: stream?.firstPartialMs,
+            postStopMs: result.outcome.totalMs
+        )
+        finishProcessing()
+        deliver(result.outcome, for: request, settings: settings) { text in
+            historyStore.append(result.historyEntry(text: text, settings: settings, telemetry: telemetry))
+        }
+    }
+
+    private func upload(
+        _ request: DictationRequest,
+        settings: VoketSettings,
+        fallback: Bool
+    ) async throws -> DictationOutcome {
+        guard settings.hasValidASREndpoint else {
+            throw CloudDictationError.invalidEndpoint(settings.asrBaseURL.isEmpty ? "URL" : settings.asrBaseURL)
+        }
+        let key: String
+        switch request.target.intent {
+        case _ where fallback: key = "coordinator.preview.fallback_retrying"
+        case .reviseLast: key = "coordinator.preview.revising_last"
+        case .editSelection: key = "coordinator.preview.editing_selection"
+        case .dictate:
+            key = settings.pipelineMode == .directMultimodal ? "coordinator.preview.polishing" : "coordinator.preview.transcribing"
+        }
+        onLivePreviewChanged?(VoketL10n.tr(key), true)
+        return try await pipeline.process(
+            pcmData: request.audio.data,
+            settings: settings,
+            keys: configStore.resolvedAPIKeys(for: settings),
+            selectedTextForEdit: request.target.intent.source,
+            micStartupMs: request.micStartupMs,
+            stopInitiatedAt: request.stoppedAt
+        )
+    }
+
+    private func reportFailure(_ error: Error, for request: DictationRequest) {
+        let detail = error.localizedDescription
+        guard let meta = request.save(in: failedVault, reason: detail) else {
+            showError(detail)
+            return
+        }
+        let secs = max(1, Int(meta.audioSeconds.rounded()))
+        showError(detail.isEmpty
+            ? VoketL10n.tr("coordinator.status.failed_saved", secs)
+            : VoketL10n.tr("coordinator.status.failed_saved_with_detail", secs, String(detail.prefix(24))))
+    }
+
+    private func reject(_ request: DictationRequest, message: String) {
+        request.audio.cleanup()
+        stopProcessing()
+        phase = .idle
+        showError(message)
+    }
+
+    private func showError(_ message: String) {
+        onCompletion?(.statusNotice(message: message, isError: true, autoDismissAfter: nil))
+    }
+
+    private func stopProcessing() {
+        processingTask?.cancel()
+        activeDictationToken = nil
+        recording = nil
+        autoSubmitReturnOnCompletion = false
+        finishProcessing(resetPhase: false)
+    }
+
+    private func finishProcessing(resetPhase: Bool = true) {
+        processingTask = nil
+        releasePendingAudio()
+        closeStream()
+        if resetPhase { phase = .idle }
+    }
+
+    private func releasePendingAudio() {
+        pending?.audio.cleanup()
+        pending = nil
+    }
+
+    private func closeStream() {
+        let session = stream?.session
+        stream = nil
+        session?.cancel()
+    }
+
+    // MARK: - Stream callbacks
+
+    private func bindPreview(to session: any RealtimeTranscribeSessionProtocol) {
+        session.onDisplayTextChanged = { [weak self, weak session] text, _ in
+            Task { @MainActor in
+                guard let self, let session, self.stream?.session === session else { return }
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if self.stream?.notePreview(trimmed) == true {
+                    self.onLivePreviewChanged?(trimmed, false)
+                }
+            }
+        }
+        session.onPreviewSegmentsChanged = { [weak self, weak session] segments in
+            Task { @MainActor in
+                guard let self, let session, self.stream?.session === session else { return }
+                if self.stream?.notePreview(segments.combinedText) == true {
+                    self.onLivePreviewSegmentsChanged?(segments)
+                }
+            }
+        }
+        session.onError = { [weak self, weak session] error in
+            Task { @MainActor in
+                guard let self, let session, self.stream?.session === session else { return }
+                self.stream?.failed = true
+                coordLog.error("live websocket error: \(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 }

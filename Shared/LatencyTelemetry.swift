@@ -1,6 +1,15 @@
 import Darwin
 import Foundation
 
+extension ContinuousClock.Instant {
+    /// Milliseconds since this instant, rounded consistently across streaming and HTTP.
+    var elapsedMilliseconds: Int {
+        let parts = duration(to: .now).components
+        let milliseconds = Double(parts.seconds) * 1_000 + Double(parts.attoseconds) / 1e15
+        return max(0, Int(milliseconds.rounded()))
+    }
+}
+
 /// Segmented end-to-end latency and Jetsam memory telemetry captured automatically on every dictation.
 public struct DictationTelemetry: Codable, Equatable, Sendable {
     /// Tap/press down -> WebKit `getUserMedia` + `AudioWorklet` streaming active (`ms`).

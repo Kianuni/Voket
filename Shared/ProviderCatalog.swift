@@ -47,6 +47,41 @@ public enum CompatibleHostPreset: String, CaseIterable, Identifiable, Sendable {
 
 /// Pure, zero-UIKit provider/model routing catalog shared across `SettingsViewModel`, `VoketKeyboardViewController`, and unit tests.
 public enum ProviderCatalog {
+    // Presets, mode transitions and request fallbacks use these IDs independently
+    // of the order in which models are displayed in Settings.
+    static let geminiLiveModel = "gemini-transcribe-live-1"
+    static let geminiASRModel = "gemini-transcribe-1"
+    static let geminiCleanupModel = "gemini-3.5-flash-lite"
+    static let geminiTwoStageCleanupModel = "gemini-helium"
+    static let dashScopeLiveModel = "qwen-audio-4-asr-streaming"
+    static let dashScopeASRModel = "qwen-audio-4-asr"
+    static let dashScopeDirectModel = "qwen3-omni-flash"
+    static let dashScopeCleanupModel = "qwen-flash"
+    static let siliconFlowASRModel = "FunAudioLLM/SenseVoiceSmall"
+    static let siliconFlowCleanupModel = "Qwen/Qwen2.5-7B-Instruct"
+    static let groqASRModel = "whisper-large-v3-turbo"
+    static let groqCleanupModel = "openai/gpt-oss-20b"
+    static let mistralASRModel = "voxtral-mini-latest"
+    static let mistralCleanupModel = "ministral-8b-latest"
+    static let openAIASRModel = "gpt-4o-mini-transcribe"
+    static let openAIDirectModel = "gpt-audio-1.5"
+    static let openAICleanupModel = "gpt-4o-mini"
+
+    /// Fallback for editing when the user hasn't selected a cleanup model.
+    /// Unrecognized compatible hosts use OpenAI's ID, not the first UI suggestion.
+    static func defaultCleanupModel(for provider: CloudProviderKind, baseURL: String) -> String {
+        switch provider {
+        case .dashscope: return dashScopeCleanupModel
+        case .gemini: return geminiCleanupModel
+        case .openAICompatible:
+            let host = baseURL.lowercased()
+            if host.contains("groq.com") { return groqCleanupModel }
+            if host.contains("siliconflow") { return siliconFlowCleanupModel }
+            if host.contains("mistral.ai") { return mistralCleanupModel }
+            return openAICleanupModel
+        }
+    }
+
     public static func activeVendorTab(for settings: VoketSettings) -> VendorTab {
         switch settings.asrProvider {
         case .gemini:
@@ -116,58 +151,48 @@ public enum ProviderCatalog {
         switch provider {
         case .gemini:
             switch mode {
-            case .realtimeStreaming: return ["gemini-transcribe-live-1"]
-            case .directMultimodal: return ["gemini-3.5-flash-lite", "gemini-helium", "gemini-transcribe-1"]
-            case .twoStage: return ["gemini-transcribe-1", "gemini-3.5-flash-lite"]
+            case .realtimeStreaming: return [geminiLiveModel]
+            case .directMultimodal: return [geminiCleanupModel, geminiTwoStageCleanupModel, geminiASRModel]
+            case .twoStage: return [geminiASRModel, geminiCleanupModel]
             }
         case .dashscope:
             switch mode {
-            case .realtimeStreaming: return ["qwen-audio-4-asr-streaming", "qwen3-asr-flash-realtime"]
-            case .directMultimodal: return ["qwen3-omni-flash", "qwen-audio-4-asr", "qwen3-asr-flash"]
-            case .twoStage: return ["qwen-audio-4-asr", "qwen3-asr-flash"]
+            case .realtimeStreaming: return [dashScopeLiveModel, "qwen3-asr-flash-realtime"]
+            case .directMultimodal: return [dashScopeDirectModel, dashScopeASRModel, "qwen3-asr-flash"]
+            case .twoStage: return [dashScopeASRModel, "qwen3-asr-flash"]
             }
         case .openAICompatible:
             if mode == .directMultimodal {
-                return ["gpt-audio-1.5"]
+                return [openAIDirectModel]
             }
-            let lower = baseURL.lowercased()
-            if lower.contains("siliconflow") {
-                return ["FunAudioLLM/SenseVoiceSmall", "TeleAI/TeleSpeechASR"]
+            if baseURL.lowercased().contains("siliconflow") {
+                return [siliconFlowASRModel, "TeleAI/TeleSpeechASR"]
             }
-            if lower.contains("groq.com") {
-                return ["whisper-large-v3-turbo", "whisper-large-v3"]
+            switch compatibleHost(for: baseURL) {
+            case .groq: return [groqASRModel, "whisper-large-v3"]
+            case .mistral: return [mistralASRModel]
+            case .openAI: return [openAIASRModel, "gpt-4o-transcribe"]
+            case .custom: return [groqASRModel, siliconFlowASRModel, mistralASRModel, openAIASRModel]
             }
-            if lower.contains("mistral.ai") {
-                return ["voxtral-mini-latest"]
-            }
-            if lower.contains("openai.com") {
-                return ["gpt-4o-mini-transcribe", "gpt-4o-transcribe"]
-            }
-            return ["whisper-large-v3-turbo", "FunAudioLLM/SenseVoiceSmall", "voxtral-mini-latest", "gpt-4o-mini-transcribe"]
         }
     }
 
     public static func suggestedCleanupModels(for provider: CloudProviderKind, baseURL: String) -> [String] {
         switch provider {
         case .gemini:
-            return ["gemini-3.5-flash-lite", "gemini-helium"]
+            return [geminiCleanupModel, geminiTwoStageCleanupModel]
         case .dashscope:
-            return ["qwen-flash", "qwen-plus", "qwen3.8-flash"]
+            return [dashScopeCleanupModel, "qwen-plus", "qwen3.8-flash"]
         case .openAICompatible:
-            let lower = baseURL.lowercased()
-            if lower.contains("siliconflow") {
-                return ["Qwen/Qwen2.5-7B-Instruct", "Qwen/Qwen2.5-32B-Instruct"]
+            if baseURL.lowercased().contains("siliconflow") {
+                return [siliconFlowCleanupModel, "Qwen/Qwen2.5-32B-Instruct"]
             }
-            if lower.contains("groq.com") {
-                return ["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"]
+            switch compatibleHost(for: baseURL) {
+            case .groq: return [groqCleanupModel, "qwen/qwen3.8-27b", "openai/gpt-oss-120b"]
+            case .mistral: return [mistralCleanupModel, "mistral-small-latest"]
+            case .openAI: return [openAICleanupModel]
+            case .custom: return [siliconFlowCleanupModel, groqCleanupModel, openAICleanupModel]
             }
-            if lower.contains("mistral.ai") {
-                return ["ministral-8b-latest", "mistral-small-latest"]
-            }
-            if lower.contains("openai.com") {
-                return ["gpt-4o-mini"]
-            }
-            return ["Qwen/Qwen2.5-7B-Instruct", "openai/gpt-oss-20b", "gpt-4o-mini"]
         }
     }
 
@@ -189,24 +214,14 @@ public enum ProviderCatalog {
         case .groq:
             settings.applyPreset(.groqFast)
         case .mistral:
-            settings.pipelineMode = .twoStage
-            settings.asrProvider = .openAICompatible
-            settings.asrBaseURL = "https://api.mistral.ai/v1"
-            settings.asrModel = "voxtral-mini-latest"
-            settings.shareProviderForCleanup = true
-            settings.cleanupProvider = .openAICompatible
-            settings.cleanupBaseURL = "https://api.mistral.ai/v1"
-            settings.cleanupModel = "ministral-8b-latest"
+            // Choosing a host leaves the user's cleanup toggle alone.
+            settings.applyMistralHost()
         case .openAI:
             settings.applyPreset(.openAI)
         case .custom:
             settings.pipelineMode = .twoStage
             settings.asrProvider = .openAICompatible
-            let lower = settings.asrBaseURL.lowercased()
-            if lower.contains("groq.com")
-                || lower.contains("mistral.ai")
-                || lower.contains("openai.com")
-                || lower.contains("siliconflow") {
+            if compatibleHost(for: settings.asrBaseURL) != .custom || activeVendorTab(for: settings) == .siliconFlow {
                 settings.asrBaseURL = ""
                 if settings.shareProviderForCleanup {
                     settings.cleanupBaseURL = ""
@@ -221,34 +236,34 @@ public enum ProviderCatalog {
         case .gemini:
             switch newMode {
             case .realtimeStreaming:
-                settings.asrModel = "gemini-transcribe-live-1"
+                settings.asrModel = geminiLiveModel
             case .directMultimodal:
-                settings.asrModel = "gemini-3.5-flash-lite"
+                settings.asrModel = geminiCleanupModel
             case .twoStage:
-                settings.asrModel = "gemini-transcribe-1"
-                if settings.cleanupModel.isEmpty { settings.cleanupModel = "gemini-3.5-flash-lite" }
+                settings.asrModel = geminiASRModel
+                if settings.cleanupModel.isEmpty { settings.cleanupModel = geminiCleanupModel }
             }
         case .dashscope:
             switch newMode {
             case .realtimeStreaming:
-                settings.asrModel = "qwen-audio-4-asr-streaming"
+                settings.asrModel = dashScopeLiveModel
             case .directMultimodal:
-                settings.asrModel = "qwen3-omni-flash"
+                settings.asrModel = dashScopeDirectModel
             case .twoStage:
-                settings.asrModel = "qwen-audio-4-asr"
+                settings.asrModel = dashScopeASRModel
                 if settings.cleanupModel.isEmpty || settings.cleanupModel.lowercased() == "qwen-turbo" {
-                    settings.cleanupModel = "qwen-flash"
+                    settings.cleanupModel = dashScopeCleanupModel
                 }
             }
         case .siliconFlow:
             settings.pipelineMode = .twoStage
-            settings.asrModel = "FunAudioLLM/SenseVoiceSmall"
-            if settings.cleanupModel.isEmpty { settings.cleanupModel = "Qwen/Qwen2.5-7B-Instruct" }
+            settings.asrModel = siliconFlowASRModel
+            if settings.cleanupModel.isEmpty { settings.cleanupModel = siliconFlowCleanupModel }
         case .otherCompatible:
             if newMode == .directMultimodal {
-                settings.asrModel = "gpt-audio-1.5"
+                settings.asrModel = openAIDirectModel
             } else if settings.asrModel.contains("audio-preview") || settings.asrModel.hasPrefix("gpt-audio") {
-                settings.asrModel = "gpt-4o-mini-transcribe"
+                settings.asrModel = openAIASRModel
             }
         }
     }

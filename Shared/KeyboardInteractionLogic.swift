@@ -343,6 +343,12 @@ public enum VoiceSnippetMatcher {
         return result.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
+    /// In edit mode even an exact trigger is a spoken instruction, never a shortcut.
+    static func matchDictation(utterance: String, isEditing: Bool, in snippets: [VoiceSnippet]) -> VoiceSnippet? {
+        guard !isEditing else { return nil }
+        return match(utterance: utterance, in: snippets)
+    }
+
     /// Expands a snippet ONLY when the entire normalized utterance matches a saved trigger (never substrings).
     public static func match(utterance: String, in snippets: [VoiceSnippet]) -> VoiceSnippet? {
         guard !snippets.isEmpty else { return nil }

@@ -1,0 +1,218 @@
+import Foundation
+import XCTest
+
+final class DictationEditingTests: XCTestCase {
+    @MainActor
+    func testVerifiedUndoBlocksCursorMoveDocumentSwitchSelectionAndRestoresRevisions() async throws {
+        let docA = UUID()
+        let docB = UUID()
+        let fixture = try DictationFixture()
+        defer { fixture.cleanUp() }
+        var settings = VoketSettings.defaultSettings()
+        settings.applyPreset(.dashscopeLiveStream)
+        try fixture.configure(settings)
+        let socket = MockRealtimeSession()
+        socket.resultToReturn = LiveTranscribeResult(finalText: "你好世界", usage: nil, postStopMs: 20)
+        let coordinator = fixture.makeCoordinator { _, _, _ in socket }
+        coordinator.targetIdentityProvider = { (docA, nil) }
+        coordinator.insertionContextProvider = { (true, false, 0) }
+        coordinator.textContextProvider = { ("旧文本", 0) }
+        _ = coordinator.markCaptureReady()
+
+        // 1. Normal insert verified on docA
+        let effect = try await submit(coordinator)
+        guard case .insertedText("你好世界", false, _, _) = effect else {
+            return XCTFail("Expected normal dictation, got \(effect)")
+        }
+        XCTAssertTrue(coordinator.canExecuteUndo(documentContextBeforeInput: "旧文本你好世界", selectedText: nil, currentDocumentIdentifier: docA))
+        // Cursor moved to an earlier paragraph: must be rejected with zero deletion
+        XCTAssertFalse(coordinator.canExecuteUndo(documentContextBeforeInput: "旧文本", selectedText: nil, currentDocumentIdentifier: docA))
+        // Different document with coincidentally identical suffix: must be rejected
+        XCTAssertFalse(coordinator.canExecuteUndo(documentContextBeforeInput: "你好世界", selectedText: nil, currentDocumentIdentifier: docB))
+        // Active selection present: must be rejected
+        XCTAssertFalse(coordinator.canExecuteUndo(documentContextBeforeInput: "旧文本你好世界", selectedText: "世界", currentDocumentIdentifier: docA))
+
+        // Manual single backspace trims expected suffix cleanly and still allows verified undo
+        coordinator.noteSingleBackspace()
+        XCTAssertTrue(coordinator.canExecuteUndo(documentContextBeforeInput: "旧文本你好世", selectedText: nil, currentDocumentIdentifier: docA))
+        let cmd1 = coordinator.consumeVerifiedUndo(documentContextBeforeInput: "旧文本你好世", selectedText: nil, currentDocumentIdentifier: docA)
+        XCTAssertEqual(cmd1, .deleteText(expectedSuffix: "你好世"))
+
+        // 2. Trailing revision undo restores the original sentence rather than deleting it outright
+        coordinator.recordTrailingReplacementApplied(
+            newText: "See you at 3 PM.",
+            replacedSuffix: "下午三点见。",
+            documentIdentifier: docA
+        )
+        let cmd2 = coordinator.consumeVerifiedUndo(
+            documentContextBeforeInput: "备注：See you at 3 PM.",
+            selectedText: nil,
+            currentDocumentIdentifier: docA
+        )
+        XCTAssertEqual(cmd2, .replaceText(expectedSuffix: "See you at 3 PM.", restoreText: "下午三点见。"))
+
+        // 3. Clear-all undo rejects if cursor is no longer at cleared start or document changed
+        coordinator.recordClearAllUndo("清空前的草稿", documentIdentifier: docA)
+        XCTAssertFalse(coordinator.canExecuteUndo(documentContextBeforeInput: "新打的字", selectedText: nil, currentDocumentIdentifier: docA))
+        XCTAssertFalse(coordinator.canExecuteUndo(documentContextBeforeInput: "", selectedText: nil, currentDocumentIdentifier: docB))
+        let cmd3 = coordinator.consumeVerifiedUndo(documentContextBeforeInput: "", selectedText: nil, currentDocumentIdentifier: docA)
+        XCTAssertEqual(cmd3, .insertText("清空前的草稿"))
+    }
+
+    @MainActor
+    func testInsertionSafetyBlocksDocumentSwitchAndSelectionDriftWithoutDismiss() async throws {
+        let docA = UUID()
+        let docB = UUID()
+        let fixture = try DictationFixture()
+        defer { fixture.cleanUp() }
+        var settings = VoketSettings.defaultSettings()
+        settings.applyPreset(.dashscopeLiveStream)
+        try fixture.configure(settings)
+
+        let socket = MockRealtimeSession()
+        let coordinator = fixture.makeCoordinator { _, _, _ in socket }
+        var activeDoc = docA
+        var activeSelection: String? = nil
+        coordinator.insertionContextProvider = { (true, false, 0) }
+        coordinator.textContextProvider = { ("", TextContextFormatter.returnKeySendRawValue) }
+        coordinator.targetIdentityProvider = { (activeDoc, activeSelection) }
+        _ = coordinator.markCaptureReady()
+
+        // Case 1: Same keyboardType, keyboard NEVER dismissed, but documentIdentifier changed docA -> docB
+        var effect: CoordinatorCompletionEffect?
+        coordinator.onCompletion = { effect = $0 }
+        socket.resultToReturn = LiveTranscribeResult(finalText: "发给A的消息", usage: nil, postStopMs: 20)
+        try coordinator.prepareToStartRecording(selectedText: nil, targetKeyboardTypeRawValue: 0)
+        coordinator.noteCaptureStarted()
+        coordinator.appendCapturedAudio(Data(repeating: 10, count: 32_000), rms: 0.1)
+        coordinator.autoSubmitReturnOnCompletion = true
+        coordinator.noteStopInitiated()
+        coordinator.handleCaptureEnded(.stoppedByUser)
+        activeDoc = docB
+        await coordinator.processingTask?.value
+        guard case .blockedByTargetSwitch(let showNotice) = effect else {
+            return XCTFail("Expected .blockedByTargetSwitch across document change, got \(String(describing: effect))")
+        }
+        XCTAssertTrue(showNotice)
+
+        // Case 2: Speak-to-Edit selection changes before result arrives -> must block instead of overwriting wrong text
+        effect = nil
+        activeDoc = docA
+        activeSelection = "旧选区"
+
+        fixture.stub { request in
+            let data = Data(#"{"choices":[{"message":{"content":"新文本"}}]}"#.utf8)
+            return try request.mockSuccess(data)
+        }
+        let socket2 = MockRealtimeSession()
+        socket2.resultToReturn = LiveTranscribeResult(finalText: "改一下", usage: nil, postStopMs: 20)
+        let coord2 = fixture.makeCoordinator { _, _, _ in socket2 }
+        coord2.insertionContextProvider = { (true, false, 0) }
+        coord2.textContextProvider = { ("", 0) }
+        coord2.targetIdentityProvider = { (activeDoc, activeSelection) }
+        _ = coord2.markCaptureReady()
+        coord2.onCompletion = { effect = $0 }
+        try coord2.prepareToStartRecording(selectedText: "旧选区", targetKeyboardTypeRawValue: 0)
+        coord2.noteCaptureStarted()
+        coord2.appendCapturedAudio(Data(repeating: 10, count: 32_000), rms: 0.1)
+        coord2.noteStopInitiated()
+        coord2.handleCaptureEnded(.stoppedByUser)
+        activeSelection = "另一段选区"
+        await coord2.processingTask?.value
+        guard case .blockedByTargetSwitch = effect else {
+            return XCTFail("Expected .blockedByTargetSwitch when selection drifted, got \(String(describing: effect))")
+        }
+    }
+
+    @MainActor
+    func testTwoStageTransientRawRestoreVerificationAndUndo() async throws {
+        let fixture = try DictationFixture()
+        defer { fixture.cleanUp() }
+        var settings = VoketSettings.defaultSettings()
+        settings.applyPreset(.openAI)
+        try fixture.configure(settings)
+        let coord = fixture.makeCoordinator()
+        let docA = UUID()
+        let docB = UUID()
+        coord.insertionContextProvider = { (true, false, 0) }
+        coord.textContextProvider = { ("", TextContextFormatter.returnKeySendRawValue) }
+        coord.targetIdentityProvider = { (docA, nil) }
+        _ = coord.markCaptureReady()
+
+        let pcm = audiblePCMData()
+
+        // 1. Two-Stage rewrite differs from raw -> arms pendingRawRestore + 4.0s caption
+        fixture.respond(asr: #"{"text":"嗯那个明天开会"}"#, cleanup: #"{"choices":[{"message":{"content":"明天开会。"}}]}"#)
+        let effect = try await submit(coord, pcm: pcm)
+
+        guard case .insertedText(let inserted, false, _, let dismissDelay) = effect else {
+            return XCTFail("Expected .insertedText, got \(String(describing: effect))")
+        }
+        XCTAssertEqual(inserted, "明天开会。")
+        XCTAssertEqual(dismissDelay, 4.0, accuracy: 0.01)
+        XCTAssertEqual(
+            coord.pendingRawRestore,
+            RawTranscriptRestoreState(insertedText: "明天开会。", rawText: "嗯那个明天开会", documentIdentifier: docA)
+        )
+
+        // Verification rejects wrong doc, active selection, or moved cursor
+        XCTAssertFalse(coord.canExecuteRawRestore(documentContextBeforeInput: "明天开会。", selectedText: nil, currentDocumentIdentifier: docB))
+        XCTAssertFalse(coord.canExecuteRawRestore(documentContextBeforeInput: "明天开会。", selectedText: "选中", currentDocumentIdentifier: docA))
+        XCTAssertFalse(coord.canExecuteRawRestore(documentContextBeforeInput: "光标移走了", selectedText: nil, currentDocumentIdentifier: docA))
+        XCTAssertTrue(coord.canExecuteRawRestore(documentContextBeforeInput: "前缀明天开会。", selectedText: nil, currentDocumentIdentifier: docA))
+
+        let restored = try XCTUnwrap(coord.consumeVerifiedRawRestore(
+            documentContextBeforeInput: "前缀明天开会。",
+            selectedText: nil,
+            currentDocumentIdentifier: docA
+        ))
+        XCTAssertEqual(restored.rawText, "嗯那个明天开会")
+        XCTAssertNil(coord.pendingRawRestore)
+
+        // Applying raw restore arms verified Undo back to polished text
+        coord.recordRawRestoreApplied(rawText: restored.rawText, previousPolishedText: restored.insertedText, documentIdentifier: docA)
+        let undoCmd = coord.consumeVerifiedUndo(
+            documentContextBeforeInput: "前缀嗯那个明天开会",
+            selectedText: nil,
+            currentDocumentIdentifier: docA
+        )
+        XCTAssertEqual(undoCmd, .replaceText(expectedSuffix: "嗯那个明天开会", restoreText: "明天开会。"))
+
+        // 2. Identical raw & polished text MUST NOT arm pendingRawRestore
+        fixture.respond(asr: #"{"text":"明天开会。"}"#, cleanup: #"{"choices":[{"message":{"content":"明天开会。"}}]}"#)
+        _ = try await submit(coord, pcm: pcm)
+        XCTAssertNil(coord.pendingRawRestore)
+
+        // 3. Auto-submitted Two-Stage dictation MUST NOT arm pendingRawRestore
+        fixture.respond(asr: #"{"text":"嗯那个发出去"}"#, cleanup: #"{"choices":[{"message":{"content":"发出去。"}}]}"#)
+        _ = try await submit(coord, send: true, pcm: pcm)
+        XCTAssertNil(coord.pendingRawRestore)
+    }
+
+    @MainActor
+    func testSuccessfulEditControl() async throws {
+        try await withFixture(preset: .openAI) { coordinator, _, fixture in
+            fixture.respond(asr: #"{"text":"翻译成英语"}"#, cleanup: #"{"choices":[{"message":{"content":"Tomorrow"}}]}"#)
+            let effect = try await submit(coordinator, selection: "明天")
+            guard case .insertedText("Tomorrow", false, _, _) = effect else { return XCTFail("\(effect)") }
+        }
+    }
+
+    @MainActor
+    func testUnrecognizedEditPreservesSelection() async throws {
+        try await withFixture(preset: .openAI) { coordinator, _, fixture in
+            fixture.respond(asr: #"{"text":""}"#, cleanup: #"{"choices":[]}"#)
+            let effect = try await submit(coordinator, selection: "明天")
+            guard case .statusNotice = effect else { return XCTFail("Empty ASR must not edit text. Received \(effect)") }
+        }
+    }
+
+    @MainActor
+    func testEmptyRewriteDoesNotInsertSpokenCommand() async throws {
+        try await withFixture(preset: .openAI) { coordinator, _, fixture in
+            fixture.respond(asr: #"{"text":"翻译成英语"}"#, cleanup: #"{"choices":[{"message":{"content":""}}]}"#)
+            let effect = try await submit(coordinator, selection: "明天")
+            guard case .statusNotice = effect else { return XCTFail("Empty rewrite must preserve source. Received \(effect)") }
+        }
+    }
+}

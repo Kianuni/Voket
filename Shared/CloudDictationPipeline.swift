@@ -1,42 +1,5 @@
 import Foundation
 
-public struct DictationOutcome: Sendable {
-    public let rawTranscript: String
-    public let finalText: String
-    public let audioSeconds: Double
-    public let asrMs: Int
-    public let cleanupMs: Int
-    public let totalMs: Int
-    public let providerSummary: String
-    public let usage: TokenUsage?
-    public let expandedSnippetTrigger: String?
-    public let didRunCleanup: Bool
-
-    public init(
-        rawTranscript: String,
-        finalText: String,
-        audioSeconds: Double,
-        asrMs: Int,
-        cleanupMs: Int,
-        totalMs: Int,
-        providerSummary: String,
-        usage: TokenUsage?,
-        expandedSnippetTrigger: String? = nil,
-        didRunCleanup: Bool = false
-    ) {
-        self.rawTranscript = rawTranscript
-        self.finalText = finalText
-        self.audioSeconds = audioSeconds
-        self.asrMs = asrMs
-        self.cleanupMs = cleanupMs
-        self.totalMs = totalMs
-        self.providerSummary = providerSummary
-        self.usage = usage
-        self.expandedSnippetTrigger = expandedSnippetTrigger
-        self.didRunCleanup = didRunCleanup
-    }
-}
-
 /// Coordinates PCM trimming, hardware M4A/WAV encoding, Direct/Two-Stage cloud calls, Speak-to-Edit, and history logging.
 public struct CloudDictationPipeline: Sendable {
     private let client: CloudDictationClient
@@ -81,317 +44,287 @@ public struct CloudDictationPipeline: Sendable {
         micStartupMs: Int? = nil,
         stopInitiatedAt: ContinuousClock.Instant? = nil
     ) async throws -> DictationOutcome {
-        let totalStart = ContinuousClock.now
-        let audioSeconds = WAVEncoder.durationSeconds(pcmByteCount: pcmData.count)
-
+        let started = ContinuousClock.now
         guard WAVEncoder.hasAudibleSpeech(pcmData) else {
             throw CloudDictationError.emptyAudio
         }
 
-        let trimmed = WAVEncoder.trimmedPCM(pcmData)
-        // Encode ONLY the single wire format actually consumed by the target provider (zero wasted disk/RAM work).
-        let compactAudio: EncodedAudioPayload
-        let wavFallback: Data
-        if Self.prefersWAVOnly(for: settings) {
-            let wav = WAVEncoder.encodeWAV(pcmData: trimmed)
-            compactAudio = EncodedAudioPayload(data: wav, mimeType: "audio/wav", fileExtension: "wav", openAIInputAudioFormat: "wav")
-            wavFallback = wav
-        } else {
-            compactAudio = WAVEncoder.encodeCompactUploadPayload(pcmData: trimmed, allowAAC: true)
-            wavFallback = compactAudio.fileExtension == "wav" ? compactAudio.data : Data()
-        }
-
-        let parsedVocab = settings.parsedVocabularyDetail
-        let vocabulary = settings.effectiveASRVocabulary
+        let audioSeconds = WAVEncoder.durationSeconds(pcmByteCount: pcmData.count)
         let editTarget = selectedTextForEdit?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let composedPrompt = editTarget.isEmpty
-            ? settings.composedCleanupSystemPrompt
-            : Self.makeSpeakToEditSystemPrompt(selectedText: editTarget, parsedVocab: parsedVocab)
-        let summary = settings.shortStatusBadge
-
+        let route = AudioRoute(settings: settings)
         do {
-            let rawText: String
-            let finalText: String
-            let asrMs: Int
-            let cleanupMs: Int
-            let usage: TokenUsage?
-            let asrModelUsed: String
-            let asrUsage: TokenUsage?
-            var cleanupModelUsed: String? = nil
-            var cleanupUsage: TokenUsage? = nil
-            var expandedSnippetTrigger: String? = nil
-
-            switch settings.pipelineMode {
-            case .realtimeStreaming:
-                // Fallback unary path (e.g. one-tap retry after a WebSocket drop or DashScope Speak-to-Edit retry)
-                let stageStart = ContinuousClock.now
-                if settings.asrProvider == .dashscope {
-                    asrModelUsed = "qwen-audio-4-asr"
-                    let asrResponse = try await client.transcribeAudio(
-                        audio: compactAudio,
-                        wavFallback: wavFallback,
-                        provider: .dashscope,
-                        baseURL: settings.asrBaseURL,
-                        model: asrModelUsed,
-                        apiKey: keys.asrKey,
-                        vocabulary: vocabulary,
-                        languageHint: settings.languageHint,
-                        timeoutSeconds: settings.timeoutSeconds
-                    )
-                    asrMs = Self.elapsedMs(since: stageStart)
-                    asrUsage = asrResponse.usage
-                    rawText = asrResponse.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !editTarget.isEmpty, !rawText.isEmpty {
-                        let cleanupStart = ContinuousClock.now
-                        let edited = try await applySpeakToEdit(
-                            commandText: rawText,
-                            selectedText: editTarget,
-                            settings: settings,
-                            keys: keys
-                        )
-                        cleanupMs = Self.elapsedMs(since: cleanupStart)
-                        cleanupModelUsed = Self.resolvedSpeakToEditModel(for: settings)
-                        cleanupUsage = edited.usage
-                        let rewritten = Self.postProcessOutput(edited.text)
-                        guard !rewritten.isEmpty else {
-                            throw CloudDictationError.emptyResponse
-                        }
-                        finalText = rewritten
-                        usage = TokenUsage.combine(asrResponse.usage, edited.usage)
-                    } else {
-                        cleanupMs = 0
-                        if let matched = VoiceSnippetMatcher.match(utterance: rawText, in: settings.voiceSnippets) {
-                            finalText = matched.content
-                            expandedSnippetTrigger = matched.trigger
-                        } else {
-                            finalText = Self.postProcessOutput(rawText)
-                        }
-                        usage = asrResponse.usage
-                    }
-                } else {
-                    let fallbackModel: String
-                    if settings.asrProvider == .gemini {
-                        fallbackModel = "gemini-transcribe-1"
-                    } else {
-                        fallbackModel = settings.asrModel
-                    }
-                    asrModelUsed = fallbackModel
-                    let response = try await client.directAudioToText(
-                        audio: compactAudio,
-                        wavFallback: wavFallback,
-                        provider: settings.asrProvider,
-                        baseURL: settings.asrBaseURL,
-                        model: fallbackModel,
-                        apiKey: keys.asrKey,
-                        systemPrompt: composedPrompt,
-                        vocabulary: vocabulary,
-                        languageHint: settings.languageHint,
-                        smartMode: settings.enableLiveSmartMode,
-                        sourceText: editTarget.isEmpty ? nil : editTarget,
-                        timeoutSeconds: settings.timeoutSeconds
-                    )
-                    asrMs = Self.elapsedMs(since: stageStart)
-                    asrUsage = response.usage
-                    cleanupMs = 0
-                    rawText = response.text
-                    if editTarget.isEmpty, let matched = VoiceSnippetMatcher.match(utterance: rawText, in: settings.voiceSnippets) {
-                        finalText = matched.content
-                        expandedSnippetTrigger = matched.trigger
-                    } else {
-                        finalText = Self.postProcessOutput(response.text)
-                    }
-                    usage = response.usage
-                }
-
-            case .directMultimodal:
-                let stageStart = ContinuousClock.now
-                asrModelUsed = settings.asrModel
-                let response = try await client.directAudioToText(
-                    audio: compactAudio,
-                    wavFallback: wavFallback,
-                    provider: settings.asrProvider,
-                    baseURL: settings.asrBaseURL,
-                    model: settings.asrModel,
-                    apiKey: keys.asrKey,
-                    systemPrompt: composedPrompt,
-                    vocabulary: vocabulary,
-                    languageHint: settings.languageHint,
-                    smartMode: settings.enableLiveSmartMode,
-                    sourceText: editTarget.isEmpty ? nil : editTarget,
-                    timeoutSeconds: settings.timeoutSeconds
-                )
-                asrMs = Self.elapsedMs(since: stageStart)
-                asrUsage = response.usage
-                rawText = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !editTarget.isEmpty,
-                   !rawText.isEmpty,
-                   settings.asrProvider == .dashscope,
-                   CloudDictationClient.isDashScopeDedicatedASRModel(settings.asrModel) {
-                    let cleanupStart = ContinuousClock.now
-                    let edited = try await applySpeakToEdit(
-                        commandText: rawText,
-                        selectedText: editTarget,
-                        settings: settings,
-                        keys: keys
-                    )
-                    cleanupMs = Self.elapsedMs(since: cleanupStart)
-                    cleanupModelUsed = Self.resolvedSpeakToEditModel(for: settings)
-                    cleanupUsage = edited.usage
-                    let rewritten = Self.postProcessOutput(edited.text)
-                    guard !rewritten.isEmpty else {
-                        throw CloudDictationError.emptyResponse
-                    }
-                    finalText = rewritten
-                    usage = TokenUsage.combine(response.usage, edited.usage)
-                } else {
-                    cleanupMs = 0
-                    if editTarget.isEmpty, let matched = VoiceSnippetMatcher.match(utterance: rawText, in: settings.voiceSnippets) {
-                        finalText = matched.content
-                        expandedSnippetTrigger = matched.trigger
-                    } else {
-                        finalText = Self.postProcessOutput(rawText)
-                    }
-                    usage = response.usage
-                }
-
-            case .twoStage:
-                let asrStart = ContinuousClock.now
-                asrModelUsed = settings.asrModel
-                let asrResponse = try await client.transcribeAudio(
-                    audio: compactAudio,
-                    wavFallback: wavFallback,
-                    provider: settings.asrProvider,
-                    baseURL: settings.asrBaseURL,
-                    model: settings.asrModel,
-                    apiKey: keys.asrKey,
-                    vocabulary: vocabulary,
-                    languageHint: settings.languageHint,
-                    timeoutSeconds: settings.timeoutSeconds
-                )
-                asrMs = Self.elapsedMs(since: asrStart)
-                asrUsage = asrResponse.usage
-                rawText = asrResponse.text.trimmingCharacters(in: .whitespacesAndNewlines)
-
-                // Match local voice snippets right after Stage 1 ASR to skip Stage 2 LLM latency and tokens completely.
-                if editTarget.isEmpty, let matched = VoiceSnippetMatcher.match(utterance: rawText, in: settings.voiceSnippets) {
-                    cleanupMs = 0
-                    finalText = matched.content
-                    expandedSnippetTrigger = matched.trigger
-                    usage = asrResponse.usage
-                } else {
-                    let trimmedCleanupModel = settings.cleanupModel.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let resolvedCleanupModel = trimmedCleanupModel.isEmpty && !editTarget.isEmpty
-                        ? Self.defaultCleanupModel(for: settings.effectiveCleanupProvider, baseURL: settings.effectiveCleanupBaseURL)
-                        : trimmedCleanupModel
-                    let bypassShortReply = editTarget.isEmpty
-                        && Self.shouldBypassTwoStageCleanup(rawText: rawText, mappings: parsedVocab.mappings)
-                    let mustRunLLM = !editTarget.isEmpty || (settings.enableCleanupInTwoStage && !bypassShortReply)
-                    if mustRunLLM, !resolvedCleanupModel.isEmpty, !rawText.isEmpty {
-                        let cleanupStart = ContinuousClock.now
-                        let userInput = editTarget.isEmpty
-                            ? Self.wrapTranscriptForPolish(rawText)
-                            : "【待修改原文】\n<selected_text>\n\(editTarget)\n</selected_text>\n\n【用户口述修改指令】\n<transcript>\n\(rawText)\n</transcript>"
-                        let cleanupResponse = try await client.polishTranscript(
-                            transcript: userInput,
-                            provider: settings.effectiveCleanupProvider,
-                            baseURL: settings.effectiveCleanupBaseURL,
-                            model: resolvedCleanupModel,
-                            apiKey: keys.cleanupKey,
-                            systemPrompt: composedPrompt,
-                            timeoutSeconds: settings.timeoutSeconds
-                        )
-                        cleanupMs = Self.elapsedMs(since: cleanupStart)
-                        cleanupModelUsed = CloudDictationClient.migratedModel(
-                            for: settings.effectiveCleanupProvider,
-                            baseURL: settings.effectiveCleanupBaseURL,
-                            model: resolvedCleanupModel
-                        )
-                        cleanupUsage = cleanupResponse.usage
-                        let cleaned = Self.postProcessOutput(cleanupResponse.text)
-                        if !editTarget.isEmpty {
-                            // Speak-to-Edit MUST never fall back to inserting the raw spoken edit command over selected text
-                            guard !cleaned.isEmpty else {
-                                throw CloudDictationError.emptyResponse
-                            }
-                            finalText = cleaned
-                        } else {
-                            finalText = cleaned.isEmpty ? Self.postProcessOutput(rawText) : cleaned
-                        }
-                        usage = TokenUsage.combine(asrResponse.usage, cleanupResponse.usage)
-                    } else {
-                        if !editTarget.isEmpty && !rawText.isEmpty {
-                            throw CloudDictationError.emptyResponse
-                        }
-                        cleanupMs = 0
-                        finalText = editTarget.isEmpty ? Self.postProcessOutput(rawText) : ""
-                        usage = asrResponse.usage
-                    }
-                }
-            }
-
-            let totalMs = Self.elapsedMs(since: totalStart)
-            let postStopMs = stopInitiatedAt.map { Self.elapsedMs(since: $0) } ?? totalMs
-            let cost = ModelPricingEstimator.estimate(
-                asrProvider: settings.asrProvider,
-                asrBaseURL: settings.asrBaseURL,
-                asrModel: asrModelUsed,
-                audioSeconds: audioSeconds,
-                asrUsage: asrUsage,
-                outputCharCount: finalText.count,
-                cleanupProvider: cleanupModelUsed != nil ? settings.effectiveCleanupProvider : nil,
-                cleanupBaseURL: cleanupModelUsed != nil ? settings.effectiveCleanupBaseURL : nil,
-                cleanupModel: cleanupModelUsed,
-                cleanupUsage: cleanupUsage
+            let recognition = try await recognize(
+                pcmData, route: route, settings: settings, apiKey: keys.asrKey, editTarget: editTarget
             )
-            let outcome = DictationOutcome(
-                rawTranscript: rawText,
-                finalText: finalText,
-                audioSeconds: audioSeconds,
-                asrMs: asrMs,
-                cleanupMs: cleanupMs,
-                totalMs: totalMs,
-                providerSummary: summary,
-                usage: usage,
-                expandedSnippetTrigger: expandedSnippetTrigger,
-                didRunCleanup: cleanupModelUsed != nil
+            let output = try await resolve(
+                recognition.text, route: route, settings: settings, keys: keys, editTarget: editTarget
             )
-
-            historyStore.append(
-                DictationHistoryEntry(
-                    providerSummary: summary,
-                    audioSeconds: audioSeconds,
-                    asrMs: asrMs,
-                    cleanupMs: cleanupMs,
-                    totalMs: totalMs,
-                    rawTranscript: rawText,
-                    finalText: finalText,
-                    usage: usage,
-                    cost: cost,
-                    telemetry: DictationTelemetry(
-                        micStartupMs: micStartupMs,
-                        firstPartialMs: nil,
-                        postStopMs: postStopMs
-                    )
-                )
+            let totalMs = started.elapsedMilliseconds
+            let telemetry = DictationTelemetry(
+                micStartupMs: micStartupMs,
+                firstPartialMs: nil,
+                postStopMs: stopInitiatedAt?.elapsedMilliseconds ?? totalMs
             )
-            return outcome
+            return recordSuccess(
+                recognition, output: output, settings: settings,
+                audioSeconds: audioSeconds, totalMs: totalMs, telemetry: telemetry
+            )
         } catch {
-            let totalMs = Self.elapsedMs(since: totalStart)
-            historyStore.append(
-                DictationHistoryEntry(
-                    providerSummary: summary,
-                    audioSeconds: audioSeconds,
-                    asrMs: 0,
-                    cleanupMs: 0,
-                    totalMs: totalMs,
-                    rawTranscript: "",
-                    finalText: "",
-                    errorMessage: error.localizedDescription
-                )
-            )
+            recordFailure(error, settings: settings, audioSeconds: audioSeconds, totalMs: started.elapsedMilliseconds)
             throw error
         }
     }
+
+    // MARK: - Audio recognition
+
+    /// A streaming retry uses a one-shot model. Some models read an edit command
+    /// literally and require a second request. Others perform the edit themselves.
+    private struct AudioRoute {
+        enum Endpoint { case transcription, direct }
+
+        let endpoint: Endpoint
+        let model: String
+        let needsEditPass: Bool
+
+        init(settings: VoketSettings) {
+            switch (settings.pipelineMode, settings.asrProvider) {
+            case (.twoStage, _):
+                endpoint = .transcription
+                model = settings.asrModel
+                needsEditPass = true
+            case (.realtimeStreaming, .dashscope):
+                endpoint = .transcription
+                model = ProviderCatalog.dashScopeASRModel
+                needsEditPass = true
+            case (.realtimeStreaming, .gemini):
+                endpoint = .direct
+                model = ProviderCatalog.geminiASRModel
+                needsEditPass = false
+            case (.directMultimodal, _), (.realtimeStreaming, .openAICompatible):
+                endpoint = .direct
+                model = settings.asrModel
+                needsEditPass = settings.asrProvider == .dashscope
+                    && CloudDictationClient.isDashScopeDedicatedASRModel(model)
+            }
+        }
+    }
+
+    /// Keep each model's text, latency and billing information together.
+    private struct Stage {
+        let text: String
+        let model: String
+        let durationMs: Int
+        let usage: TokenUsage?
+    }
+
+    private static func encode(_ pcmData: Data, settings: VoketSettings) -> EncodedAudioPayload {
+        let trimmed = WAVEncoder.trimmedPCM(pcmData)
+        guard prefersWAVOnly(for: settings) else {
+            return WAVEncoder.encodeCompactUploadPayload(pcmData: trimmed, allowAAC: true)
+        }
+        return EncodedAudioPayload(
+            data: WAVEncoder.encodeWAV(pcmData: trimmed),
+            mimeType: "audio/wav",
+            fileExtension: "wav",
+            openAIInputAudioFormat: "wav"
+        )
+    }
+
+    private func recognize(
+        _ pcmData: Data,
+        route: AudioRoute,
+        settings: VoketSettings,
+        apiKey: String,
+        editTarget: String
+    ) async throws -> Stage {
+        let audio = Self.encode(pcmData, settings: settings)
+        let wavFallback = audio.fileExtension == "wav" ? audio.data : Data()
+        let vocabulary = settings.effectiveASRVocabulary
+        let response: CloudTextResponse
+        let started: ContinuousClock.Instant
+        switch route.endpoint {
+        case .transcription:
+            started = .now
+            response = try await client.transcribeAudio(
+                audio: audio,
+                wavFallback: wavFallback,
+                provider: settings.asrProvider,
+                baseURL: settings.asrBaseURL,
+                model: route.model,
+                apiKey: apiKey,
+                vocabulary: vocabulary,
+                languageHint: settings.languageHint,
+                timeoutSeconds: settings.timeoutSeconds
+            )
+        case .direct:
+            let prompt = editTarget.isEmpty
+                ? settings.composedCleanupSystemPrompt
+                : Self.makeSpeakToEditSystemPrompt(selectedText: editTarget, parsedVocab: settings.parsedVocabularyDetail)
+            started = .now
+            response = try await client.directAudioToText(
+                audio: audio,
+                wavFallback: wavFallback,
+                provider: settings.asrProvider,
+                baseURL: settings.asrBaseURL,
+                model: route.model,
+                apiKey: apiKey,
+                systemPrompt: prompt,
+                vocabulary: vocabulary,
+                languageHint: settings.languageHint,
+                smartMode: settings.enableLiveSmartMode,
+                sourceText: editTarget.isEmpty ? nil : editTarget,
+                timeoutSeconds: settings.timeoutSeconds
+            )
+        }
+        let elapsed = started.elapsedMilliseconds
+        // Direct streaming retries preserve the provider response in history.
+        let keepWhitespace = settings.pipelineMode == .realtimeStreaming && route.endpoint == .direct
+        let text = keepWhitespace ? response.text : response.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Stage(text: text, model: route.model, durationMs: elapsed, usage: response.usage)
+    }
+
+    // MARK: - Output selection
+
+    /// Snippets and model cleanup are mutually exclusive. A cleanup request still
+    /// counts when the provider reports no usage or returns an empty plain reply.
+    private enum Output {
+        case transcript(String)
+        case snippet(VoiceSnippet)
+        case processed(Stage)
+
+        var text: String {
+            switch self {
+            case .transcript(let text): text
+            case .snippet(let snippet): snippet.content
+            case .processed(let stage): stage.text
+            }
+        }
+
+        var cleanup: Stage? {
+            guard case .processed(let stage) = self else { return nil }
+            return stage
+        }
+
+        var snippetTrigger: String? {
+            guard case .snippet(let snippet) = self else { return nil }
+            return snippet.trigger
+        }
+    }
+
+    private func resolve(
+        _ transcript: String,
+        route: AudioRoute,
+        settings: VoketSettings,
+        keys: ResolvedAPIKeys,
+        editTarget: String
+    ) async throws -> Output {
+        guard !transcript.isEmpty else { return .transcript("") }
+        if let snippet = VoiceSnippetMatcher.matchDictation(
+            utterance: transcript, isEditing: !editTarget.isEmpty, in: settings.voiceSnippets
+        ) {
+            return .snippet(snippet)
+        }
+
+        if !editTarget.isEmpty {
+            guard route.needsEditPass else { return .transcript(Self.postProcessOutput(transcript)) }
+            let started = ContinuousClock.now
+            let response = try await applySpeakToEdit(
+                commandText: transcript, selectedText: editTarget, settings: settings, keys: keys
+            )
+            // Two-stage editing consumes the cleaned edit directly. Standalone
+            // DashScope responses also pass through normal output formatting.
+            let text = settings.pipelineMode == .twoStage ? response.text : Self.postProcessOutput(response.text)
+            guard !text.isEmpty else { throw CloudDictationError.emptyResponse }
+            return .processed(Stage(
+                text: text, model: Self.resolvedSpeakToEditModel(for: settings),
+                durationMs: started.elapsedMilliseconds, usage: response.usage
+            ))
+        }
+
+        let model = settings.cleanupModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard settings.pipelineMode == .twoStage,
+              settings.enableCleanupInTwoStage,
+              !model.isEmpty,
+              !Self.shouldBypassTwoStageCleanup(rawText: transcript, mappings: settings.parsedVocabularyDetail.mappings)
+        else { return .transcript(Self.postProcessOutput(transcript)) }
+
+        return .processed(try await polish(transcript, model: model, settings: settings, apiKey: keys.cleanupKey))
+    }
+
+    private func polish(
+        _ transcript: String, model: String, settings: VoketSettings, apiKey: String
+    ) async throws -> Stage {
+        let prompt = settings.composedCleanupSystemPrompt
+        let started = ContinuousClock.now
+        let response = try await client.polishTranscript(
+            transcript: Self.wrapTranscriptForPolish(transcript),
+            provider: settings.effectiveCleanupProvider,
+            baseURL: settings.effectiveCleanupBaseURL,
+            model: model,
+            apiKey: apiKey,
+            systemPrompt: prompt,
+            timeoutSeconds: settings.timeoutSeconds
+        )
+        let elapsed = started.elapsedMilliseconds
+        let cleaned = Self.postProcessOutput(response.text)
+        return Stage(
+            text: cleaned.isEmpty ? Self.postProcessOutput(transcript) : cleaned,
+            model: CloudDictationClient.migratedModel(
+                for: settings.effectiveCleanupProvider, baseURL: settings.effectiveCleanupBaseURL, model: model
+            ),
+            durationMs: elapsed,
+            usage: response.usage
+        )
+    }
+
+    // MARK: - Accounting and history
+
+    private func recordSuccess(
+        _ recognition: Stage,
+        output: Output,
+        settings: VoketSettings,
+        audioSeconds: Double,
+        totalMs: Int,
+        telemetry: DictationTelemetry
+    ) -> DictationOutcome {
+        let cleanup = output.cleanup
+        let outcome = DictationOutcome(
+            rawTranscript: recognition.text,
+            finalText: output.text,
+            audioSeconds: audioSeconds,
+            asrMs: recognition.durationMs,
+            cleanupMs: cleanup?.durationMs ?? 0,
+            totalMs: totalMs,
+            providerSummary: settings.shortStatusBadge,
+            usage: TokenUsage.combine(recognition.usage, cleanup?.usage),
+            expandedSnippetTrigger: output.snippetTrigger,
+            didRunCleanup: cleanup != nil
+        )
+        let record = DictationRecord(
+            outcome: outcome,
+            speechModel: recognition.model,
+            speechUsage: recognition.usage,
+            cleanupModel: cleanup?.model,
+            editUsage: cleanup?.usage
+        )
+        historyStore.append(record.historyEntry(text: outcome.finalText, settings: settings, telemetry: telemetry))
+        return outcome
+    }
+
+    private func recordFailure(_ error: Error, settings: VoketSettings, audioSeconds: Double, totalMs: Int) {
+        historyStore.append(DictationHistoryEntry(
+            providerSummary: settings.shortStatusBadge,
+            audioSeconds: audioSeconds,
+            asrMs: 0,
+            cleanupMs: 0,
+            totalMs: totalMs,
+            rawTranscript: "",
+            finalText: "",
+            errorMessage: error.localizedDescription
+        ))
+    }
+
+    // MARK: - Speak-to-Edit and prompt formatting
 
     /// Applies a transcribed Speak-to-Edit voice command against selected text (used by DashScope Live Streaming and retries).
     public func applySpeakToEdit(
@@ -436,22 +369,7 @@ public struct CloudDictationPipeline: Sendable {
         if !rawModel.isEmpty {
             return CloudDictationClient.migratedModel(for: cleanupProvider, baseURL: cleanupBaseURL, model: rawModel)
         }
-        return Self.defaultCleanupModel(for: cleanupProvider, baseURL: cleanupBaseURL)
-    }
-
-    static func defaultCleanupModel(for provider: CloudProviderKind, baseURL: String) -> String {
-        switch provider {
-        case .dashscope:
-            return "qwen-flash"
-        case .gemini:
-            return "gemini-3.5-flash-lite"
-        case .openAICompatible:
-            let host = baseURL.lowercased()
-            if host.contains("groq.com") { return "openai/gpt-oss-20b" }
-            if host.contains("siliconflow") { return "Qwen/Qwen2.5-7B-Instruct" }
-            if host.contains("mistral.ai") { return "ministral-8b-latest" }
-            return "gpt-4o-mini"
-        }
+        return ProviderCatalog.defaultCleanupModel(for: cleanupProvider, baseURL: cleanupBaseURL)
     }
 
     /// Short acknowledgments (< 4 letters/digits/ideographs, e.g. "好的", "收到", "OK") skip Stage 2 LLM
@@ -499,12 +417,5 @@ public struct CloudDictationPipeline: Sendable {
             }
         }
         return result
-    }
-
-    private static func elapsedMs(since start: ContinuousClock.Instant) -> Int {
-        let duration = start.duration(to: .now)
-        let ms = Double(duration.components.seconds) * 1000.0
-            + Double(duration.components.attoseconds) / 1e15
-        return max(0, Int(ms.rounded()))
     }
 }
