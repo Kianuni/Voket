@@ -529,3 +529,229 @@ public enum AudioInputDisplay {
         return ExternalMicDisplay(symbolName: symbol, shortName: short)
     }
 }
+
+// MARK: - Unified Keyboard UI State & Top-Bar Priority Decision
+
+public enum KeyboardReadinessIssue: Equatable, Sendable {
+    case missingFullAccess
+    case missingMicrophonePermission
+    case missingEndpoint
+    case missingAPIKey(vendorShortName: String)
+
+    public var message: String {
+        switch self {
+        case .missingFullAccess:
+            VoketL10n.tr("keyboard.error.full_access")
+        case .missingMicrophonePermission:
+            VoketL10n.tr("keyboard.error.mic_permission")
+        case .missingEndpoint:
+            VoketL10n.tr("keyboard.error.missing_endpoint")
+        case .missingAPIKey(let vendor):
+            VoketL10n.tr("keyboard.error.missing_key", vendor)
+        }
+    }
+}
+
+public enum KeyboardTopBarTrailingControl: Equatable, Sendable {
+    case modePill
+    case retryPill
+    case recoveryPills(showInsert: Bool)
+    case dismissOnly
+    case hidden
+}
+
+public enum KeyboardCaptionTone: Equatable, Sendable {
+    case error
+    case primary
+    case muted
+}
+
+public struct KeyboardIdleCaption: Equatable, Sendable {
+    public let text: String
+    public let isError: Bool
+}
+
+/// Snapshot of keyboard state inputs captured once per UI refresh so permissions,
+/// Keychain presence, and failed-vault state are never queried twice in one update pass.
+public struct KeyboardUIStateInput: Equatable, Sendable {
+    public let phase: KeyboardPhase
+    public let isTrackpadMode: Bool
+    public let hasFullAccess: Bool
+    public let hasMicPermission: Bool
+    public let hasValidEndpoint: Bool
+    public let hasAPIKey: Bool
+    public let vendorShortName: String
+    public let savedRecordingSeconds: Int?
+    public let hasSelectedText: Bool
+    public let isSecureTextEntry: Bool
+    public let hasPendingRecovery: Bool
+    public let hasPendingRawRestore: Bool
+    public let captionText: String
+    public let isCaptionError: Bool
+
+    public init(
+        phase: KeyboardPhase,
+        isTrackpadMode: Bool,
+        hasFullAccess: Bool,
+        hasMicPermission: Bool,
+        hasValidEndpoint: Bool,
+        hasAPIKey: Bool,
+        vendorShortName: String,
+        savedRecordingSeconds: Int?,
+        hasSelectedText: Bool,
+        isSecureTextEntry: Bool,
+        hasPendingRecovery: Bool,
+        hasPendingRawRestore: Bool,
+        captionText: String,
+        isCaptionError: Bool
+    ) {
+        self.phase = phase
+        self.isTrackpadMode = isTrackpadMode
+        self.hasFullAccess = hasFullAccess
+        self.hasMicPermission = hasMicPermission
+        self.hasValidEndpoint = hasValidEndpoint
+        self.hasAPIKey = hasAPIKey
+        self.vendorShortName = vendorShortName
+        self.savedRecordingSeconds = savedRecordingSeconds
+        self.hasSelectedText = hasSelectedText
+        self.isSecureTextEntry = isSecureTextEntry
+        self.hasPendingRecovery = hasPendingRecovery
+        self.hasPendingRawRestore = hasPendingRawRestore
+        self.captionText = captionText
+        self.isCaptionError = isCaptionError
+    }
+
+    public var readinessIssue: KeyboardReadinessIssue? {
+        if !hasFullAccess { return .missingFullAccess }
+        if !hasMicPermission { return .missingMicrophonePermission }
+        if !hasValidEndpoint { return .missingEndpoint }
+        if !hasAPIKey { return .missingAPIKey(vendorShortName: vendorShortName) }
+        return nil
+    }
+
+    public var isReadyToRecord: Bool { readinessIssue == nil }
+
+    public func withCaption(text: String, isError: Bool) -> KeyboardUIStateInput {
+        KeyboardUIStateInput(
+            phase: phase,
+            isTrackpadMode: isTrackpadMode,
+            hasFullAccess: hasFullAccess,
+            hasMicPermission: hasMicPermission,
+            hasValidEndpoint: hasValidEndpoint,
+            hasAPIKey: hasAPIKey,
+            vendorShortName: vendorShortName,
+            savedRecordingSeconds: savedRecordingSeconds,
+            hasSelectedText: hasSelectedText,
+            isSecureTextEntry: isSecureTextEntry,
+            hasPendingRecovery: hasPendingRecovery,
+            hasPendingRawRestore: hasPendingRawRestore,
+            captionText: text,
+            isCaptionError: isError
+        )
+    }
+}
+
+public struct KeyboardUIStateDecision: Equatable, Sendable {
+    public let isFocusedVoiceMode: Bool
+    public let isCapturingVoice: Bool
+    public let showTopPreviewCard: Bool
+    public let showBrandStack: Bool
+    public let showCaption: Bool
+    public let captionTone: KeyboardCaptionTone
+    public let isCaptionInteractive: Bool
+    public let topBarTrailing: KeyboardTopBarTrailingControl
+    public let showDismissButton: Bool
+    public let showProcessingCancel: Bool
+    public let showLiveMicBadge: Bool
+    public let isReturnKeyInteractive: Bool
+
+    public var showRetryPill: Bool { topBarTrailing == .retryPill }
+    public var showRecoveryPills: Bool {
+        if case .recoveryPills = topBarTrailing { return true }
+        return false
+    }
+    public var showRecoveryInsertButton: Bool {
+        if case .recoveryPills(let showInsert) = topBarTrailing { return showInsert }
+        return false
+    }
+    public var showModePill: Bool { topBarTrailing == .modePill }
+}
+
+public enum KeyboardUIStateEvaluator {
+    /// Computes the default idle caption when no transient notice overrides the top bar.
+    public static func idleCaption(for input: KeyboardUIStateInput) -> KeyboardIdleCaption {
+        if let issue = input.readinessIssue {
+            return KeyboardIdleCaption(text: issue.message, isError: true)
+        }
+        if let seconds = input.savedRecordingSeconds {
+            return KeyboardIdleCaption(text: VoketL10n.tr("keyboard.status.retry_saved", max(1, seconds)), isError: false)
+        }
+        if input.hasSelectedText {
+            return KeyboardIdleCaption(text: VoketL10n.tr("keyboard.status.selected_to_edit"), isError: false)
+        }
+        return KeyboardIdleCaption(text: "", isError: false)
+    }
+
+    /// Evaluates top-bar chrome priority, caption tone/interactivity, and voice-mode visibility from one input snapshot.
+    ///
+    /// Top-bar priority:
+    /// 1. Active voice (`startingMic` / `recording` / `processing`) or trackpad preview card -> `.hidden`.
+    /// 2. Permission or setup error banner (`!isReadyToRecord && showErrorBanner`) -> `.dismissOnly`.
+    /// 3. Cross-field blocked recovery pills (`Insert` + `Copy`, with `Insert` hidden on password fields).
+    /// 4. Saved failed-recording `↻ Retry` pill (idle + ready + valid saved recording).
+    /// 5. Other error banner (`showErrorBanner`) -> `.dismissOnly`.
+    /// 6. Default idle chrome -> `.modePill`.
+    public static func evaluate(_ input: KeyboardUIStateInput) -> KeyboardUIStateDecision {
+        let isFocusedVoiceMode = (input.phase == .startingMic || input.phase == .recording || input.phase == .processing)
+        let isCapturingVoice = (input.phase == .startingMic || input.phase == .recording)
+        let showTopPreviewCard = isFocusedVoiceMode || input.isTrackpadMode
+        let hasCaption = !input.captionText.isEmpty
+        let isErrorCaption = input.isCaptionError && hasCaption
+        let showErrorBanner = !showTopPreviewCard && isErrorCaption
+
+        let topBarTrailing: KeyboardTopBarTrailingControl
+        if showTopPreviewCard {
+            topBarTrailing = .hidden
+        } else if !input.isReadyToRecord && showErrorBanner {
+            topBarTrailing = .dismissOnly
+        } else if input.phase == .idle && input.hasPendingRecovery && input.hasFullAccess {
+            topBarTrailing = .recoveryPills(showInsert: !input.isSecureTextEntry)
+        } else if input.phase == .idle && input.isReadyToRecord && input.savedRecordingSeconds != nil {
+            topBarTrailing = .retryPill
+        } else if showErrorBanner {
+            topBarTrailing = .dismissOnly
+        } else {
+            topBarTrailing = .modePill
+        }
+
+        let showRetryPill = (topBarTrailing == .retryPill)
+        let showRecoveryPills: Bool = {
+            if case .recoveryPills = topBarTrailing { return true }
+            return false
+        }()
+
+        let captionTone: KeyboardCaptionTone
+        if isErrorCaption {
+            captionTone = .error
+        } else if input.hasPendingRawRestore || showRetryPill || showRecoveryPills {
+            captionTone = .primary
+        } else {
+            captionTone = .muted
+        }
+
+        return KeyboardUIStateDecision(
+            isFocusedVoiceMode: isFocusedVoiceMode,
+            isCapturingVoice: isCapturingVoice,
+            showTopPreviewCard: showTopPreviewCard,
+            showBrandStack: !showTopPreviewCard && !hasCaption,
+            showCaption: !showTopPreviewCard && hasCaption,
+            captionTone: captionTone,
+            isCaptionInteractive: !showTopPreviewCard && hasCaption && (input.hasPendingRawRestore || showRetryPill),
+            topBarTrailing: topBarTrailing,
+            showDismissButton: !showTopPreviewCard,
+            showProcessingCancel: input.phase == .processing,
+            showLiveMicBadge: isCapturingVoice && !input.isTrackpadMode,
+            isReturnKeyInteractive: (input.phase == .idle || input.phase == .loading) && !input.isTrackpadMode
+        )
+    }
+}

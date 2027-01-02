@@ -66,6 +66,38 @@ enum DictationIntent: Equatable, Sendable {
     }
 }
 
+/// Shared post-ASR routing decision used by both real-time streaming and HTTP pipelines.
+enum DictationTextDecision: Equatable, Sendable {
+    case empty
+    case expandSnippet(VoiceSnippet)
+    /// Selection edit or hold-undo trailing revision: keeps spoken command or model-edited body
+    /// without forcing local alias replacement or snippet expansion.
+    case edit(text: String, source: String)
+    /// Plain dictation: carries both raw ASR transcript (for cleanup bypass/history) and
+    /// deterministically alias-replaced text.
+    case dictate(rawText: String, aliasReplacedText: String)
+}
+
+/// Pure business rules shared across real-time streaming and HTTP dictation paths.
+enum DictationTextRules {
+    static func decide(
+        transcript: String,
+        intent: DictationIntent,
+        snippets: [VoiceSnippet],
+        aliasMappings: [VocabularyMapping]
+    ) -> DictationTextDecision {
+        guard !transcript.isEmpty else { return .empty }
+        if let source = intent.source?.trimmingCharacters(in: .whitespacesAndNewlines), !source.isEmpty {
+            return .edit(text: transcript, source: source)
+        }
+        if let snippet = VoiceSnippetMatcher.match(utterance: transcript, in: snippets) {
+            return .expandSnippet(snippet)
+        }
+        let replaced = VocabularyAliasReplacer.apply(transcript, mappings: aliasMappings)
+        return .dictate(rawText: transcript, aliasReplacedText: replaced)
+    }
+}
+
 /// Identity never changes during a transport fallback. A keyboard dismissal can
 /// revoke permission to insert without cancelling transcription or history.
 struct DictationTarget: Sendable {

@@ -382,4 +382,152 @@ final class KeyboardInteractionTests: XCTestCase {
         let bt = AudioInputDisplay.externalDisplay(for: "Beats Studio")
         XCTAssertEqual(bt, ExternalMicDisplay(symbolName: "headphones", shortName: "Beats Studio"))
     }
+
+    func testUnifiedKeyboardUIStateDecisionPriorities() {
+        func makeInput(
+            phase: KeyboardPhase = .idle,
+            isTrackpadMode: Bool = false,
+            hasFullAccess: Bool = true,
+            hasMicPermission: Bool = true,
+            hasValidEndpoint: Bool = true,
+            hasAPIKey: Bool = true,
+            savedRecordingSeconds: Int? = nil,
+            hasSelectedText: Bool = false,
+            isSecureTextEntry: Bool = false,
+            hasPendingRecovery: Bool = false,
+            hasPendingRawRestore: Bool = false,
+            captionText: String = "",
+            isCaptionError: Bool = false
+        ) -> KeyboardUIStateInput {
+            KeyboardUIStateInput(
+                phase: phase,
+                isTrackpadMode: isTrackpadMode,
+                hasFullAccess: hasFullAccess,
+                hasMicPermission: hasMicPermission,
+                hasValidEndpoint: hasValidEndpoint,
+                hasAPIKey: hasAPIKey,
+                vendorShortName: "Gemini",
+                savedRecordingSeconds: savedRecordingSeconds,
+                hasSelectedText: hasSelectedText,
+                isSecureTextEntry: isSecureTextEntry,
+                hasPendingRecovery: hasPendingRecovery,
+                hasPendingRawRestore: hasPendingRawRestore,
+                captionText: captionText,
+                isCaptionError: isCaptionError
+            )
+        }
+
+        // 1. Idle caption readiness precedence: Full Access > Mic > Endpoint > API Key > Retry > Selection > Empty
+        XCTAssertEqual(
+            KeyboardUIStateEvaluator.idleCaption(for: makeInput(hasFullAccess: false, hasMicPermission: false, savedRecordingSeconds: 12)),
+            KeyboardIdleCaption(text: VoketL10n.tr("keyboard.error.full_access"), isError: true)
+        )
+        XCTAssertEqual(
+            KeyboardUIStateEvaluator.idleCaption(for: makeInput(hasMicPermission: false, hasAPIKey: false, savedRecordingSeconds: 12)),
+            KeyboardIdleCaption(text: VoketL10n.tr("keyboard.error.mic_permission"), isError: true)
+        )
+        XCTAssertEqual(
+            KeyboardUIStateEvaluator.idleCaption(for: makeInput(hasValidEndpoint: false, hasAPIKey: false)),
+            KeyboardIdleCaption(text: VoketL10n.tr("keyboard.error.missing_endpoint"), isError: true)
+        )
+        XCTAssertEqual(
+            KeyboardUIStateEvaluator.idleCaption(for: makeInput(hasAPIKey: false, savedRecordingSeconds: 12)),
+            KeyboardIdleCaption(text: VoketL10n.tr("keyboard.error.missing_key", "Gemini"), isError: true)
+        )
+        XCTAssertEqual(
+            KeyboardUIStateEvaluator.idleCaption(for: makeInput(savedRecordingSeconds: 12, hasSelectedText: true)),
+            KeyboardIdleCaption(text: VoketL10n.tr("keyboard.status.retry_saved", 12), isError: false)
+        )
+        XCTAssertEqual(
+            KeyboardUIStateEvaluator.idleCaption(for: makeInput(hasSelectedText: true)),
+            KeyboardIdleCaption(text: VoketL10n.tr("keyboard.status.selected_to_edit"), isError: false)
+        )
+        XCTAssertEqual(
+            KeyboardUIStateEvaluator.idleCaption(for: makeInput()),
+            KeyboardIdleCaption(text: "", isError: false)
+        )
+
+        // 2. Recording & processing & trackpad hide top chrome completely
+        let recording = KeyboardUIStateEvaluator.evaluate(
+            makeInput(phase: .recording, savedRecordingSeconds: 12, hasPendingRecovery: true, captionText: "X", isCaptionError: true)
+        )
+        XCTAssertTrue(recording.showTopPreviewCard)
+        XCTAssertEqual(recording.topBarTrailing, .hidden)
+        XCTAssertTrue(recording.showLiveMicBadge)
+        XCTAssertFalse(recording.showProcessingCancel)
+        XCTAssertFalse(recording.isReturnKeyInteractive)
+
+        let processing = KeyboardUIStateEvaluator.evaluate(makeInput(phase: .processing, savedRecordingSeconds: 12))
+        XCTAssertTrue(processing.showTopPreviewCard)
+        XCTAssertEqual(processing.topBarTrailing, .hidden)
+        XCTAssertTrue(processing.showProcessingCancel)
+        XCTAssertFalse(processing.showLiveMicBadge)
+
+        let trackpad = KeyboardUIStateEvaluator.evaluate(
+            makeInput(phase: .idle, isTrackpadMode: true, savedRecordingSeconds: 12, hasPendingRecovery: true)
+        )
+        XCTAssertTrue(trackpad.showTopPreviewCard)
+        XCTAssertEqual(trackpad.topBarTrailing, .hidden)
+        XCTAssertFalse(trackpad.showLiveMicBadge)
+        XCTAssertFalse(trackpad.isReturnKeyInteractive)
+
+        // 3. Permission / config error banner overrides retry and stale recovery pills
+        let permError = KeyboardUIStateEvaluator.evaluate(
+            makeInput(
+                hasFullAccess: false,
+                savedRecordingSeconds: 12,
+                hasPendingRecovery: true,
+                captionText: VoketL10n.tr("keyboard.error.full_access"),
+                isCaptionError: true
+            )
+        )
+        XCTAssertEqual(permError.topBarTrailing, .dismissOnly)
+        XCTAssertEqual(permError.captionTone, .error)
+        XCTAssertFalse(permError.isCaptionInteractive)
+
+        // 4. Cross-field recovery beats saved retry; password field hides Insert while keeping Copy
+        let recoveryNormal = KeyboardUIStateEvaluator.evaluate(
+            makeInput(savedRecordingSeconds: 12, hasPendingRecovery: true, captionText: VoketL10n.tr("keyboard.notice.field_switched"))
+        )
+        XCTAssertEqual(recoveryNormal.topBarTrailing, .recoveryPills(showInsert: true))
+        XCTAssertEqual(recoveryNormal.captionTone, .primary)
+        XCTAssertFalse(recoveryNormal.showModePill)
+        XCTAssertFalse(recoveryNormal.showRetryPill)
+
+        let recoverySecure = KeyboardUIStateEvaluator.evaluate(
+            makeInput(savedRecordingSeconds: 12, isSecureTextEntry: true, hasPendingRecovery: true, captionText: VoketL10n.tr("keyboard.notice.field_switched"))
+        )
+        XCTAssertEqual(recoverySecure.topBarTrailing, .recoveryPills(showInsert: false))
+
+        // 5. Saved retry pill beats mode pill (both calm idle notice and red failure notice)
+        let retryCalm = KeyboardUIStateEvaluator.evaluate(
+            makeInput(savedRecordingSeconds: 9, captionText: VoketL10n.tr("keyboard.status.retry_saved", 9), isCaptionError: false)
+        )
+        XCTAssertEqual(retryCalm.topBarTrailing, .retryPill)
+        XCTAssertEqual(retryCalm.captionTone, .primary)
+        XCTAssertTrue(retryCalm.isCaptionInteractive)
+
+        let retryAfterFailure = KeyboardUIStateEvaluator.evaluate(
+            makeInput(savedRecordingSeconds: 9, captionText: "9 秒已保留 · 请求超时", isCaptionError: true)
+        )
+        XCTAssertEqual(retryAfterFailure.topBarTrailing, .retryPill)
+        XCTAssertEqual(retryAfterFailure.captionTone, .error)
+        XCTAssertTrue(retryAfterFailure.isCaptionInteractive)
+
+        // 6. Pending Two-Stage raw restore keeps mode pill, primary ink, and interactive caption
+        let rawRestore = KeyboardUIStateEvaluator.evaluate(
+            makeInput(hasPendingRawRestore: true, captionText: "0.30s · 用原话")
+        )
+        XCTAssertEqual(rawRestore.topBarTrailing, .modePill)
+        XCTAssertEqual(rawRestore.captionTone, .primary)
+        XCTAssertTrue(rawRestore.isCaptionInteractive)
+
+        // 7. Clean idle shows brand stack + mode pill + interactive return key
+        let cleanIdle = KeyboardUIStateEvaluator.evaluate(makeInput())
+        XCTAssertTrue(cleanIdle.showBrandStack)
+        XCTAssertFalse(cleanIdle.showCaption)
+        XCTAssertEqual(cleanIdle.topBarTrailing, .modePill)
+        XCTAssertTrue(cleanIdle.showDismissButton)
+        XCTAssertTrue(cleanIdle.isReturnKeyInteractive)
+    }
 }

@@ -352,4 +352,107 @@ final class Voket132EditingReviewTests: XCTestCase {
             XCTAssertEqual(text, "黎明周五来")
         }
     }
+
+    @MainActor
+    func testUnifiedDictationTextRulesAndHoldUndoOrHTTPEditSkipAliasReplacement() async throws {
+        let mappings = [VocabularyMapping(wrong: "李明", right: "黎明")]
+        let snippets = [VoiceSnippet(trigger: "我的邮箱", content: "me@example.com")]
+
+        // 1. Direct pure-function matrix on DictationTextRules.decide
+        XCTAssertEqual(
+            DictationTextRules.decide(transcript: "", intent: .dictate, snippets: snippets, aliasMappings: mappings),
+            .empty
+        )
+        XCTAssertEqual(
+            DictationTextRules.decide(transcript: "我的邮箱。", intent: .dictate, snippets: snippets, aliasMappings: mappings),
+            .expandSnippet(snippets[0])
+        )
+        XCTAssertEqual(
+            DictationTextRules.decide(transcript: "李明周五来", intent: .dictate, snippets: snippets, aliasMappings: mappings),
+            .dictate(rawText: "李明周五来", aliasReplacedText: "黎明周五来")
+        )
+        XCTAssertEqual(
+            DictationTextRules.decide(
+                transcript: "把李明改成小王",
+                intent: .editSelection("李明周三来"),
+                snippets: snippets,
+                aliasMappings: mappings
+            ),
+            .edit(text: "把李明改成小王", source: "李明周三来")
+        )
+        XCTAssertEqual(
+            DictationTextRules.decide(
+                transcript: "我的邮箱",
+                intent: .reviseLast(source: "李明周三来", suffix: "李明周三来"),
+                snippets: snippets,
+                aliasMappings: mappings
+            ),
+            .edit(text: "我的邮箱", source: "李明周三来")
+        )
+
+        // 2. Hold-Undo trailing revision (reviseLast) over DashScope Live preserves raw command with alias rule configured
+        try await withFixture(preset: .dashscopeLiveStream) { c, socket, fixture in
+            var settings = c.activeSettings
+            settings.customVocabularyText = "李明 -> 黎明"
+            try fixture.configure(settings)
+            socket.resultToReturn = LiveTranscribeResult(finalText: "把李明改成小王", usage: nil, postStopMs: 25)
+            fixture.stub { request in
+                let json = try JSONSerialization.jsonObject(with: request.readTestBody())
+                let messages = try XCTUnwrap((json as? [String: Any])?["messages"] as? [[String: Any]])
+                let content = try XCTUnwrap(messages.last { $0["role"] as? String == "user" }?["content"] as? String)
+                XCTAssertTrue(content.contains("把李明改成小王"), "Trailing revision command must not be alias-replaced: \(content)")
+                return try request.mockSuccess(Data(#"{"choices":[{"message":{"content":"小王周三来"}}]}"#.utf8))
+            }
+            var effect: CoordinatorCompletionEffect?
+            c.onCompletion = { effect = $0 }
+            try c.prepareToStartRecording(selectedText: nil, targetKeyboardTypeRawValue: 0, trailingReplaceTarget: "李明周三来")
+            c.noteCaptureStarted()
+            c.appendCapturedAudio(audiblePCMData(), rms: 0.15)
+            c.noteStopInitiated()
+            c.handleCaptureEnded(.stoppedByUser)
+            await c.processingTask?.value
+            guard case .replaceTrailingText("李明周三来", "小王周三来", _, _) = effect else {
+                return XCTFail("Expected .replaceTrailingText, got \(String(describing: effect))")
+            }
+        }
+
+        // 3. HTTP Two-Stage selection edit keeps raw command; HTTP Gemini Direct selection edit preserves untouched name
+        try await withFixture(preset: .openAI) { c, _, fixture in
+            var settings = c.activeSettings
+            settings.customVocabularyText = "李明 -> 黎明"
+            try fixture.configure(settings)
+            fixture.stub { request in
+                let path = request.url?.path ?? ""
+                if request.httpMethod == "HEAD" {
+                    return try request.mockSuccess(Data())
+                }
+                if path.hasSuffix("/audio/transcriptions") {
+                    return try request.mockSuccess(Data(#"{"text":"把李明改成小王"}"#.utf8))
+                }
+                let json = try JSONSerialization.jsonObject(with: request.readTestBody())
+                let messages = try XCTUnwrap((json as? [String: Any])?["messages"] as? [[String: Any]])
+                let content = try XCTUnwrap(messages.last { $0["role"] as? String == "user" }?["content"] as? String)
+                let command = content.components(separatedBy: "<transcript>\n").last?
+                    .components(separatedBy: "\n</transcript>").first
+                XCTAssertEqual(command, "把李明改成小王")
+                return try request.mockSuccess(Data(#"{"choices":[{"message":{"content":"小王周三来"}}]}"#.utf8))
+            }
+            let effect = try await submit(c, selection: "李明周三来")
+            guard case .insertedText("小王周三来", false, _, _) = effect else {
+                return XCTFail("Expected HTTP edit result, got \(effect)")
+            }
+        }
+
+        try await withFixture(preset: .geminiDirect) { c, _, fixture in
+            var settings = c.activeSettings
+            settings.customVocabularyText = "李明 -> 黎明"
+            try fixture.configure(settings)
+            let directEditReply = #"{"outputs":[{"type":"text","text":"李明周五来"}]}"#
+            fixture.respond(asr: directEditReply, cleanup: directEditReply)
+            let effect = try await submit(c, selection: "李明周三来")
+            guard case .insertedText("李明周五来", false, _, _) = effect else {
+                return XCTFail("HTTP Gemini Direct edit must preserve untouched name, got \(effect)")
+            }
+        }
+    }
 }

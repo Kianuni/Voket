@@ -345,3 +345,156 @@ final class Voket132CaptureReviewTests: XCTestCase {
         }
     }
 }
+
+final class CaptureHandoffTests: XCTestCase {
+    @MainActor
+    func testImmediateStopRetiresPendingFlushBeforeNextRecording() async throws {
+        let html = WebAudioCapturePage.makeHTML()
+        let start = try XCTUnwrap(html.range(of: "<script>")).upperBound
+        let end = try XCTUnwrap(html.range(of: "</script>")).lowerBound
+        let program = """
+        const events = [];
+        // Drive the pending flush callbacks explicitly. No sleeps or clock assumptions.
+        let sequence = 0;
+        const callbacks = new Map();
+        const setTimeout = fn => { callbacks.set(++sequence, fn); return sequence; };
+        const clearTimeout = id => callbacks.delete(id);
+        const drainTimers = () => {
+          for (const [id, fn] of callbacks) {
+            callbacks.delete(id);
+            fn();
+          }
+        };
+        const window = { Blob, URL, webkit: { messageHandlers: { capture: {
+          postMessage: m => events.push(m.type === "started" ? (m.worklet ? "worklet" : "processor") : m.type)
+        } } } };
+        const navigator = { mediaDevices: {
+          async enumerateDevices() { return []; },
+          async getUserMedia() {
+            const track = { label: "iPhone Microphone", stop() {}, getSettings: () => ({sampleRate:24000}) };
+            return { getAudioTracks: () => [track], getTracks: () => [track] };
+          }
+        } };
+        // Emulate a worklet still waiting to acknowledge flush, or the ScriptProcessor path.
+        class AudioWorkletNode {
+          constructor() { this.port = { postMessage() {}, close() {} }; }
+          connect() {}
+          disconnect() {}
+        }
+        class AudioContext {
+          constructor() {
+            this.sampleRate = 24000;
+            this.state = 'running';
+            if (worklet) this.audioWorklet = { async addModule() {} };
+          }
+          createGain() { return { gain: { value: 0 }, connect() {} }; }
+          createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+          createScriptProcessor() { return { connect() {}, disconnect() {} }; }
+          suspend() { this.state = 'suspended'; return Promise.resolve(); }
+          resume() { this.state = 'running'; return Promise.resolve(); }
+          close() { this.state = 'closed'; return Promise.resolve(); }
+        }
+        \(html[start..<end])
+        await window.startCapture();
+        window.flushAndStopCapture();
+        if (handoff) {
+          window.stopCaptureImmediate();
+          await window.startCapture();
+        }
+        drainTimers();
+        window.stopCaptureImmediate();
+        return events;
+        """
+        for worklet in [false, true] {
+            let mode = worklet ? "worklet" : "processor"
+            for handoff in [false, true] {
+                let config = WKWebViewConfiguration()
+                config.websiteDataStore = .nonPersistent()
+                let view = WKWebView(frame: .zero, configuration: config)
+                let raw = try await view.callAsyncJavaScript(
+                    program, arguments: ["handoff": handoff, "worklet": worklet], in: nil, contentWorld: .page
+                )
+                let events = try XCTUnwrap(raw as? [String])
+                XCTAssertEqual(events, handoff ? ["ready", mode, mode] : ["ready", mode, "flushed"])
+            }
+        }
+    }
+
+    @MainActor
+    func testBluetoothSwitchFailureFallbackAndMidRecordingTrackDisconnect() async throws {
+        let html = WebAudioCapturePage.makeHTML()
+        let start = try XCTUnwrap(html.range(of: "<script>")).upperBound
+        let end = try XCTUnwrap(html.range(of: "</script>")).lowerBound
+
+        // 1. External mic switch throws OverconstrainedError -> keeps working built-in stream intact.
+        // 2. Active Bluetooth track disconnects mid-recording (track.onended) -> posts interrupted('track-ended') and stops track.
+        let program = """
+        const events = [];
+        let builtInStopped = 0;
+        let btTrack = null;
+        let btStopped = 0;
+        const window = { webkit: { messageHandlers: { capture: {
+          postMessage: m => events.push(m)
+        } } } };
+        const navigator = { mediaDevices: {
+          async enumerateDevices() {
+            return [
+              { kind: 'audioinput', deviceId: 'builtin-1', label: 'iPhone Microphone' },
+              { kind: 'audioinput', deviceId: 'airpods-2', label: 'AirPods Pro' },
+            ];
+          },
+          async getUserMedia(constraints) {
+            if (mode === 'switchFail') {
+              if (constraints.audio && constraints.audio.deviceId && constraints.audio.deviceId.exact) {
+                throw new Error('OverconstrainedError');
+              }
+              const t = { label: 'iPhone Microphone', stop() { builtInStopped++; }, getSettings: () => ({ sampleRate: 48000 }) };
+              return { getAudioTracks: () => [t], getTracks: () => [t] };
+            }
+            btTrack = { label: 'AirPods Pro', stop() { btStopped++; }, getSettings: () => ({ sampleRate: 24000 }) };
+            return { getAudioTracks: () => [btTrack], getTracks: () => [btTrack] };
+          }
+        } };
+        class AudioContext {
+          constructor() { this.sampleRate = 48000; this.state = 'running'; }
+          createGain() { return { gain: { value: 0 }, connect() {} }; }
+          createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+          createScriptProcessor() { return { connect() {}, disconnect() {} }; }
+          suspend() { return Promise.resolve(); }
+          resume() { return Promise.resolve(); }
+          close() { return Promise.resolve(); }
+        }
+        \(html[start..<end])
+        await window.startCapture();
+        if (mode === 'disconnect' && btTrack && typeof btTrack.onended === 'function') {
+          btTrack.onended();
+        } else {
+          window.stopCaptureImmediate();
+        }
+        return {
+          startedLabel: (events.find(e => e.type === 'started') || {}).micLabel || '',
+          interruptedReason: (events.find(e => e.type === 'interrupted') || {}).reason || '',
+          builtInStopped,
+          btStopped,
+        };
+        """
+
+        let cfg1 = WKWebViewConfiguration()
+        cfg1.websiteDataStore = .nonPersistent()
+        let wv1 = WKWebView(frame: .zero, configuration: cfg1)
+        let raw1 = try await wv1.callAsyncJavaScript(program, arguments: ["mode": "switchFail"], in: nil, contentWorld: .page)
+        let r1 = try XCTUnwrap(raw1 as? [String: Any])
+        XCTAssertEqual(r1["startedLabel"] as? String, "iPhone Microphone")
+        XCTAssertEqual(r1["interruptedReason"] as? String, "")
+        XCTAssertEqual((r1["builtInStopped"] as? NSNumber)?.intValue, 1, "Fallback stream stays alive until stopCaptureImmediate")
+
+        let cfg2 = WKWebViewConfiguration()
+        cfg2.websiteDataStore = .nonPersistent()
+        let wv2 = WKWebView(frame: .zero, configuration: cfg2)
+        let raw2 = try await wv2.callAsyncJavaScript(program, arguments: ["mode": "disconnect"], in: nil, contentWorld: .page)
+        let r2 = try XCTUnwrap(raw2 as? [String: Any])
+        XCTAssertEqual(r2["startedLabel"] as? String, "AirPods Pro")
+        XCTAssertEqual(r2["interruptedReason"] as? String, "track-ended")
+        XCTAssertEqual((r2["btStopped"] as? NSNumber)?.intValue, 1)
+    }
+}

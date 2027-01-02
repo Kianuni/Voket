@@ -334,7 +334,7 @@ public enum WebAudioCapturePage {
 
         window.startCapture = async () => {
           let stopping = false, stream, context, source, workletNode, processor, watchdog;
-          let postRollTimer = null;
+          let postRollTimer = null, flushTimer = null;
           let recentRMSWindow = [0, 0, 0];
           let recentRMSCursor = 0;
           const pushRMS = v => {
@@ -347,6 +347,7 @@ public enum WebAudioCapturePage {
             stopping = true;
             releaseWakeLock();
             clearTimeout(postRollTimer);
+            clearTimeout(flushTimer);
             clearInterval(watchdog);
             stopImmediateFn = () => {};
             flushAndStopFn = () => { post({ type: 'flushed' }); };
@@ -395,7 +396,7 @@ public enum WebAudioCapturePage {
                   cleanup(false);
                   post({ type: 'flushed' });
                 };
-                setTimeout(finishFlush, 55);
+                flushTimer = setTimeout(finishFlush, 55);
                 try {
                   workletNode.port.postMessage('flush');
                 } catch (_) {
@@ -403,7 +404,7 @@ public enum WebAudioCapturePage {
                 }
                 workletNode._onFlushed = finishFlush;
               } else {
-                setTimeout(() => { cleanup(false); post({ type: 'flushed' }); }, 25);
+                flushTimer = setTimeout(() => { cleanup(false); post({ type: 'flushed' }); }, 25);
               }
             };
             const postRollMs = window.__voketComputeAdaptivePostRollMs(recentRMSWindow);

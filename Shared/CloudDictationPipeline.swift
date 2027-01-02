@@ -51,13 +51,14 @@ public struct CloudDictationPipeline: Sendable {
 
         let audioSeconds = WAVEncoder.durationSeconds(pcmByteCount: pcmData.count)
         let editTarget = selectedTextForEdit?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let intent = DictationIntent(selection: editTarget.isEmpty ? nil : editTarget, trailingTarget: nil)
         let route = AudioRoute(settings: settings)
         do {
             let recognition = try await recognize(
                 pcmData, route: route, settings: settings, apiKey: keys.asrKey, editTarget: editTarget
             )
             let output = try await resolve(
-                recognition.text, route: route, settings: settings, keys: keys, editTarget: editTarget
+                recognition.text, route: route, settings: settings, keys: keys, intent: intent
             )
             let totalMs = started.elapsedMilliseconds
             let telemetry = DictationTelemetry(
@@ -217,41 +218,43 @@ public struct CloudDictationPipeline: Sendable {
         route: AudioRoute,
         settings: VoketSettings,
         keys: ResolvedAPIKeys,
-        editTarget: String
+        intent: DictationIntent
     ) async throws -> Output {
-        guard !transcript.isEmpty else { return .transcript("") }
-        if let snippet = VoiceSnippetMatcher.matchDictation(
-            utterance: transcript, isEditing: !editTarget.isEmpty, in: settings.voiceSnippets
+        let mappings = settings.parsedVocabularyDetail.mappings
+        switch DictationTextRules.decide(
+            transcript: transcript,
+            intent: intent,
+            snippets: settings.voiceSnippets,
+            aliasMappings: mappings
         ) {
+        case .empty:
+            return .transcript("")
+        case .expandSnippet(let snippet):
             return .snippet(snippet)
-        }
-
-        if !editTarget.isEmpty {
-            guard route.needsEditPass else { return .transcript(Self.postProcessOutput(transcript)) }
+        case .edit(let text, let source):
+            guard route.needsEditPass else { return .transcript(Self.postProcessOutput(text)) }
             let started = ContinuousClock.now
             let response = try await applySpeakToEdit(
-                commandText: transcript, selectedText: editTarget, settings: settings, keys: keys
+                commandText: text, selectedText: source, settings: settings, keys: keys
             )
             // Two-stage editing consumes the cleaned edit directly. Standalone
             // DashScope responses also pass through normal output formatting.
-            let text = settings.pipelineMode == .twoStage ? response.text : Self.postProcessOutput(response.text)
-            guard !text.isEmpty else { throw CloudDictationError.emptyResponse }
+            let edited = settings.pipelineMode == .twoStage ? response.text : Self.postProcessOutput(response.text)
+            guard !edited.isEmpty else { throw CloudDictationError.emptyResponse }
             return .processed(Stage(
-                text: text, model: Self.resolvedSpeakToEditModel(for: settings),
+                text: edited, model: Self.resolvedSpeakToEditModel(for: settings),
                 durationMs: started.elapsedMilliseconds, usage: response.usage
             ))
+        case .dictate(let rawText, let aliasReplaced):
+            let model = settings.cleanupModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard settings.pipelineMode == .twoStage,
+                  settings.enableCleanupInTwoStage,
+                  !model.isEmpty,
+                  !Self.shouldBypassTwoStageCleanup(rawText: rawText, mappings: mappings)
+            else { return .transcript(Self.postProcessOutput(aliasReplaced)) }
+
+            return .processed(try await polish(aliasReplaced, model: model, settings: settings, apiKey: keys.cleanupKey))
         }
-
-        let mappings = settings.parsedVocabularyDetail.mappings
-        let aliasApplied = VocabularyAliasReplacer.apply(transcript, mappings: mappings)
-        let model = settings.cleanupModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard settings.pipelineMode == .twoStage,
-              settings.enableCleanupInTwoStage,
-              !model.isEmpty,
-              !Self.shouldBypassTwoStageCleanup(rawText: transcript, mappings: mappings)
-        else { return .transcript(Self.postProcessOutput(aliasApplied)) }
-
-        return .processed(try await polish(aliasApplied, model: model, settings: settings, apiKey: keys.cleanupKey))
     }
 
     private func polish(

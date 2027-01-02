@@ -532,9 +532,9 @@ extension VoketKeyboardViewController {
         recoveryCopyButton.configuration = copyConfig
     }
 
-    func updateLiveMicBadge() {
-        let isCapturingVoice = (coordinator.phase == .startingMic || coordinator.phase == .recording)
-        guard isCapturingVoice, !isTrackpadMode, let display = activeExternalMicDisplay else {
+    func updateLiveMicBadge(visible: Bool? = nil) {
+        let shouldShow = visible ?? ((coordinator.phase == .startingMic || coordinator.phase == .recording) && !isTrackpadMode)
+        guard shouldShow, let display = activeExternalMicDisplay else {
             liveMicBadgeStack.isHidden = true
             return
         }
@@ -709,26 +709,56 @@ extension VoketKeyboardViewController {
         livePreviewLabel.textColor = savedLivePreviewIsPlaceholder ? mutedCaptionColor : .label
     }
 
+    private func makeUIStateInput(
+        captionText: String,
+        isCaptionError: Bool,
+        includeSelectionCheck: Bool = false
+    ) -> KeyboardUIStateInput {
+        let settings = coordinator.activeSettings
+        let isIdleVisible = (coordinator.phase == .idle && !isTrackpadMode)
+        let fullAccess = hasFullAccess
+        let micGranted = isIdleVisible ? (AVAudioApplication.shared.recordPermission == .granted) : true
+        let validEndpoint = settings.hasValidASREndpoint
+        // Avoid unnecessary Keychain/disk IPC when active voice/trackpad hides top chrome or earlier gates fail.
+        let hasAPIKey = (isIdleVisible && fullAccess && micGranted && validEndpoint)
+            ? !coordinator.configStore.resolvedAPIKeys(for: settings).asrKey.isEmpty
+            : false
+        let savedSeconds = isIdleVisible
+            ? coordinator.failedVault.peekValidMeta().map { max(1, Int($0.audioSeconds.rounded())) }
+            : nil
+        return KeyboardUIStateInput(
+            phase: coordinator.phase,
+            isTrackpadMode: isTrackpadMode,
+            hasFullAccess: fullAccess,
+            hasMicPermission: micGranted,
+            hasValidEndpoint: validEndpoint,
+            hasAPIKey: hasAPIKey,
+            vendorShortName: settings.asrShortVendorName,
+            savedRecordingSeconds: savedSeconds,
+            hasSelectedText: includeSelectionCheck ? (currentSelectedText() != nil) : false,
+            isSecureTextEntry: textDocumentProxy.isSecureTextEntry == true,
+            hasPendingRecovery: coordinator.pendingBlockedRecoveryText != nil,
+            hasPendingRawRestore: coordinator.pendingRawRestore != nil,
+            captionText: captionText,
+            isCaptionError: isCaptionError
+        )
+    }
+
     func updateIdleHint() {
         guard coordinator.phase == .idle else { return }
         coordinator.clearPendingRawRestore()
-        let settings = coordinator.activeSettings
-        if !hasFullAccess {
-            updateUI(statusMessage: VoketL10n.tr("keyboard.error.full_access"), isError: true, animated: false)
-        } else if AVAudioApplication.shared.recordPermission != .granted {
-            updateUI(statusMessage: VoketL10n.tr("keyboard.error.mic_permission"), isError: true, animated: false)
-        } else if !settings.hasValidASREndpoint {
-            updateUI(statusMessage: VoketL10n.tr("keyboard.error.missing_endpoint"), isError: true, animated: false)
-        } else if coordinator.configStore.resolvedAPIKeys(for: settings).asrKey.isEmpty {
-            updateUI(statusMessage: VoketL10n.tr("keyboard.error.missing_key", settings.asrShortVendorName), isError: true, animated: false)
-        } else if let pendingMeta = coordinator.failedVault.peekValidMeta() {
-            let secs = max(1, Int(pendingMeta.audioSeconds.rounded()))
-            updateUI(statusMessage: VoketL10n.tr("keyboard.status.retry_saved", secs), isError: false, animated: false)
-        } else if currentSelectedText() != nil {
-            updateUI(statusMessage: VoketL10n.tr("keyboard.status.selected_to_edit"), isError: false, animated: false)
-        } else {
-            updateUI(statusMessage: "", isError: false, animated: false)
-        }
+        let snapshot = makeUIStateInput(
+            captionText: "",
+            isCaptionError: false,
+            includeSelectionCheck: true
+        )
+        let idle = KeyboardUIStateEvaluator.idleCaption(for: snapshot)
+        updateUI(
+            statusMessage: idle.text,
+            isError: idle.isError,
+            animated: false,
+            precomputedInput: snapshot.withCaption(text: idle.text, isError: idle.isError)
+        )
     }
 
     func updateRecordingStage(seconds: Double) {
@@ -756,41 +786,14 @@ extension VoketKeyboardViewController {
         statusMessage: String? = nil,
         isError: Bool = false,
         animated: Bool,
-        autoDismissAfter: TimeInterval? = nil
+        autoDismissAfter: TimeInterval? = nil,
+        precomputedInput: KeyboardUIStateInput? = nil
     ) {
-        let phase = coordinator.phase
-        let isFocusedVoiceMode = (phase == .startingMic || phase == .recording || phase == .processing)
-        let showTopPreviewCard = isFocusedVoiceMode || isTrackpadMode
-        if showTopPreviewCard {
-            transientCaptionTimer?.invalidate()
-            transientCaptionTimer = nil
-        }
-        let settings = coordinator.activeSettings
-        let canTriggerSavedRetry = hasFullAccess
-            && AVAudioApplication.shared.recordPermission == .granted
-            && settings.hasValidASREndpoint
-            && !coordinator.configStore.resolvedAPIKeys(for: settings).asrKey.isEmpty
-        let showRecoveryPills = !showTopPreviewCard
-            && phase == .idle
-            && coordinator.pendingBlockedRecoveryText != nil
-        let showRetryPill = !showTopPreviewCard
-            && !showRecoveryPills
-            && phase == .idle
-            && canTriggerSavedRetry
-            && coordinator.failedVault.peekValidMeta() != nil
-
         if let statusMessage {
             transientCaptionTimer?.invalidate()
             transientCaptionTimer = nil
             topCaptionLabel.text = statusMessage
             isShowingErrorCaption = isError && !statusMessage.isEmpty
-            if isShowingErrorCaption {
-                topCaptionLabel.textColor = .systemRed
-            } else if coordinator.pendingRawRestore != nil || showRetryPill || showRecoveryPills {
-                topCaptionLabel.textColor = .label
-            } else {
-                topCaptionLabel.textColor = mutedCaptionColor
-            }
 
             if let delay = autoDismissAfter, !statusMessage.isEmpty, !isError {
                 transientCaptionTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
@@ -802,56 +805,77 @@ extension VoketKeyboardViewController {
             }
         }
 
-        let isCapturingVoice = (phase == .startingMic || phase == .recording)
+        let currentCaption = topCaptionLabel.text ?? ""
+        let stateInput = precomputedInput ?? makeUIStateInput(
+            captionText: currentCaption,
+            isCaptionError: isShowingErrorCaption
+        )
+        let decision = KeyboardUIStateEvaluator.evaluate(stateInput)
+        let phase = stateInput.phase
+        let isFocusedVoiceMode = decision.isFocusedVoiceMode
+        let isCapturingVoice = decision.isCapturingVoice
+        let showTopPreviewCard = decision.showTopPreviewCard
+        if showTopPreviewCard {
+            transientCaptionTimer?.invalidate()
+            transientCaptionTimer = nil
+        }
+
+        switch decision.captionTone {
+        case .error:
+            topCaptionLabel.textColor = .systemRed
+        case .primary:
+            topCaptionLabel.textColor = .label
+        case .muted:
+            topCaptionLabel.textColor = mutedCaptionColor
+        }
+
         let showAutoSendCue = isCapturingVoice && isTrackingHeroHold && canAutoSendForActiveHold && !isHandsFreeLocked
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
-        let hasCaption = (topCaptionLabel.text?.isEmpty == false)
-        let showErrorBanner = !showTopPreviewCard && isShowingErrorCaption && hasCaption
 
-        topCaptionLabel.isUserInteractionEnabled = !showTopPreviewCard && hasCaption && (coordinator.pendingRawRestore != nil || showRetryPill)
-        retryPillButton.isUserInteractionEnabled = showRetryPill
-        recoveryPillStack.isUserInteractionEnabled = showRecoveryPills
-        recoveryInsertButton.isHidden = (textDocumentProxy.isSecureTextEntry == true)
-        modePill.isUserInteractionEnabled = !showTopPreviewCard && !showErrorBanner && !showRetryPill && !showRecoveryPills
+        topCaptionLabel.isUserInteractionEnabled = decision.isCaptionInteractive
+        retryPillButton.isUserInteractionEnabled = decision.showRetryPill
+        recoveryPillStack.isUserInteractionEnabled = decision.showRecoveryPills
+        recoveryInsertButton.isHidden = !decision.showRecoveryInsertButton
+        modePill.isUserInteractionEnabled = decision.showModePill
 
         captionTrailingToModePill?.isActive = false
         captionTrailingToRetryPill?.isActive = false
         captionTrailingToRecoveryPill?.isActive = false
         captionTrailingToDismiss?.isActive = false
-        if showRecoveryPills {
+        switch decision.topBarTrailing {
+        case .recoveryPills:
             captionTrailingToRecoveryPill?.isActive = true
-        } else if showRetryPill {
+        case .retryPill:
             captionTrailingToRetryPill?.isActive = true
-        } else if showErrorBanner {
+        case .dismissOnly:
             captionTrailingToDismiss?.isActive = true
-        } else {
+        case .modePill, .hidden:
             captionTrailingToModePill?.isActive = true
         }
-        updateLiveMicBadge()
+        updateLiveMicBadge(visible: decision.showLiveMicBadge)
 
         let applyVisuals = {
             self.recordButton.backgroundColor = phase == .loading ? UIColor.systemGray3 : self.primaryInkBackground
             self.recordButton.isEnabled = (phase != .loading)
             self.recordButton.alpha = self.isTrackpadMode ? 0.35 : 1.0
-            self.recordButton.accessibilityLabel = (phase == .processing) ? VoketL10n.tr("keyboard.action.cancel") : nil
+            self.recordButton.accessibilityLabel = decision.showProcessingCancel ? VoketL10n.tr("keyboard.action.cancel") : nil
 
             self.micIconView.alpha = isFocusedVoiceMode ? 0 : 1
             self.insideWaveformView.alpha = isCapturingVoice ? 1 : 0
-            self.processingStack.alpha = phase == .processing ? 1 : 0
-            if phase == .processing {
+            self.processingStack.alpha = decision.showProcessingCancel ? 1 : 0
+            if decision.showProcessingCancel {
                 self.recordSpinner.startAnimating()
             } else {
                 self.recordSpinner.stopAnimating()
             }
 
-            let topChromeAlpha: CGFloat = showTopPreviewCard ? 0 : 1
             let dockChromeAlpha: CGFloat = (isFocusedVoiceMode || self.isTrackpadMode) ? 0 : 1
-            self.brandStack.alpha = (showTopPreviewCard || hasCaption) ? 0 : 1
-            self.topCaptionLabel.alpha = (!showTopPreviewCard && hasCaption) ? 1 : 0
-            self.retryPillButton.alpha = showRetryPill ? 1 : 0
-            self.recoveryPillStack.alpha = showRecoveryPills ? 1 : 0
-            self.modePill.alpha = (showErrorBanner || showRetryPill || showRecoveryPills) ? 0 : topChromeAlpha
-            self.dismissButton.alpha = topChromeAlpha
+            self.brandStack.alpha = decision.showBrandStack ? 1 : 0
+            self.topCaptionLabel.alpha = decision.showCaption ? 1 : 0
+            self.retryPillButton.alpha = decision.showRetryPill ? 1 : 0
+            self.recoveryPillStack.alpha = decision.showRecoveryPills ? 1 : 0
+            self.modePill.alpha = decision.showModePill ? 1 : 0
+            self.dismissButton.alpha = decision.showDismissButton ? 1 : 0
 
             self.livePreviewCard.alpha = showTopPreviewCard ? 1 : 0
             if self.activeDragZone == .none && !self.isCancellingUndoRevise {
@@ -910,7 +934,7 @@ extension VoketKeyboardViewController {
                 self.returnButton.alpha = dockChromeAlpha
                 self.returnButton.transform = .identity
             }
-            self.returnButton.isUserInteractionEnabled = (phase == .idle || phase == .loading) && !self.isTrackpadMode
+            self.returnButton.isUserInteractionEnabled = decision.isReturnKeyInteractive
 
             self.cancelButton.alpha = isCapturingVoice ? 1 : 0
             self.haloRingView.alpha = isCapturingVoice ? 1 : 0
