@@ -6,82 +6,82 @@
 </p>
 
 <p align="center">
-  <strong>Bring-your-own-key iOS voice keyboard. No host app switching.</strong>
+  <strong>自备 API Key 的开源 iOS 语音键盘，键盘内直接录音免跳转。</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Kianuni/Voket/releases/download/v1.3.4/Voket-v1.3.4-unsigned.ipa"><img src="docs/download-ipa-en.svg" width="268" height="46" alt="Download Voket 1.3.4 IPA"></a><br>
-  <sub>iOS 18+ · iPhone · Unsigned arm64 IPA for self-signing · <a href="#get-started">Install guide</a></sub>
+  <a href="https://github.com/Kianuni/Voket/releases/download/v1.3.4/Voket-v1.3.4-unsigned.ipa"><img src="docs/download-ipa-zh.svg" width="268" height="46" alt="下载 Voket 1.3.4 自签名 IPA"></a><br>
+  <sub>iOS 18+ · iPhone · 无签名 arm64 IPA 供自签名安装 · <a href="#快速开始">安装说明</a></sub>
 </p>
 
 <p align="center">
-  <a href="#get-started">Get started</a> ·
-  <a href="#privacy">Privacy</a> ·
-  <a href="#supported-providers">Providers</a> ·
-  <a href="https://github.com/Kianuni/Voket/releases">Releases</a> ·
-  <a href="README.zh-CN.md">简体中文</a>
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#隐私与数据流向">隐私说明</a> ·
+  <a href="#支持的服务商与模型">支持模型</a> ·
+  <a href="https://github.com/Kianuni/Voket/releases">版本发布</a> ·
+  <a href="README.en.md">English</a>
 </p>
 
-Voket is an open-source iOS keyboard extension that captures microphone audio directly inside the keyboard via an embedded `WKWebView` + `AudioWorklet` pipeline and sends speech directly to the cloud ASR or multimodal API you configure.
+Voket 是一个面向个人 iPhone 的开源语音输入法，在 iOS 键盘扩展内通过 `WKWebView` + `AudioWorklet` 直接采集 16 kHz PCM 音频，不跳转宿主应用，将语音直连发送给你自己配置的云端语音与大模型接口完成转写和整理。
 
-## Get started
+## 快速开始
 
-### Option 1: Self-sign the release IPA
+### 方式一：下载无签名 IPA 自签名安装
 
-1. Download `Voket-v1.3.4-unsigned.ipa` from [Releases](https://github.com/Kianuni/Voket/releases/tag/v1.3.4).
-2. Re-sign and install with a certificate or tool that supports App Groups (for example a personal Apple Developer certificate, paid sideload certificate via Feather / ESign / Sideloadly, or TrollStore). Standard free 7-day Apple ID profiles strip App Groups on iOS, which prevents the host app and keyboard extension from sharing settings.
-3. Voket reads the live App Group and Keychain Access Group from `embedded.mobileprovision` at runtime, so changing the Bundle ID or Team ID during signing works without editing `Info.plist`.
+1. 前往 [Releases](https://github.com/Kianuni/Voket/releases/tag/v1.3.4) 下载 `Voket-v1.3.4-unsigned.ipa`。
+2. 使用支持 App Group 权限的证书或工具重签安装（如个人 Apple 开发者证书、付费自签证书配合 Feather / ESign / Sideloadly，或 TrollStore）。注意 7 天免费 Apple ID 会被 iOS 剥离 App Group，导致宿主 App 与键盘扩展无法共享配置。
+3. Voket 运行时会自动从 `embedded.mobileprovision` 读取当前签名的 App Group 与 Keychain 组，重签修改 Bundle ID 或 Team ID 后无需手改 `Info.plist`。
 
-### Option 2: Build from source with Xcode
+### 方式二：使用 Xcode 本地编译
 
-1. Clone this repository and create your local gitignored signing config:
+1. 克隆仓库并创建本地签名配置（已加入 `.gitignore`，不会提交）：
    ```bash
    cp Config/LocalSigning.xcconfig.example Config/LocalSigning.xcconfig
    ```
-2. Set `DEVELOPMENT_TEAM` and a unique `VOKET_BUNDLE_PREFIX` (for example `com.yourname`) inside `Config/LocalSigning.xcconfig`.
-3. Open `Voket.xcodeproj` in Xcode 16+ (or run `xcodegen generate` after editing `project.yml`) and run the `Voket` scheme on your iPhone.
+2. 在 `Config/LocalSigning.xcconfig` 中填写你的 `DEVELOPMENT_TEAM` 和唯一的 `VOKET_BUNDLE_PREFIX`（如 `com.yourname`）。
+3. 用 Xcode 16+ 打开 `Voket.xcodeproj`（如修改了 `project.yml` 可先执行 `xcodegen generate`），选择 `Voket` scheme 安装到你的 iPhone。
 
-### First-Time Setup (Required for Both Options)
+### 首次启用（两种安装方式均需执行）
 
-1. Enable the keyboard in `Settings -> General -> Keyboard -> Keyboards -> Add New Keyboard -> Voket`, then turn on **Allow Full Access**.
-2. Open **Voket**, grant Microphone permission, pick a provider, enter your API key, tap **Test**, and start dictating in any text field that supports third-party keyboards.
+1. 在 `系统设置 -> 通用 -> 键盘 -> 键盘 -> 添加新键盘` 中添加 **Voket**，并开启 **允许完全访问**。
+2. 打开 **Voket** 授予麦克风权限，选择服务商并填入 API Key，点击「测试」后即可在支持第三方键盘的输入框中使用。
 
-## Features
+## 核心能力
 
-- **In-Keyboard Capture & Three-Way Gestures**: Streams 16 kHz PCM from a reusable warm `AudioWorklet` inside the keyboard extension with RMS-adaptive post-roll (0 ms when lifting in silence, 120 ms mid-speech), two-tone live preview (settled text in primary ink, unconfirmed trailing draft dimmed), and tap-to-toggle, press-and-hold, slide-left to cancel, slide-up to lock hands-free, and slide-right to auto-submit on send/search fields.
-- **Compact Mode Switcher & Two-Stage Raw Restore**: Single top-right frosted pill cycles through the modes supported by your active provider (Real-Time Streaming, Two-Stage, Direct Multimodal), with WebSocket pre-warming on open (including near-field mobile VAD and SMART smoothing on Bailian `qwen-audio-4-asr-streaming`). In Two-Stage mode, whenever the cleanup model edits your speech, a 4-second `Use raw` caption lets you tap once to swap back to the first-pass transcript with full cursor verification and Undo support.
-- **Speak-to-Edit & Hold-Undo Revision**: Select text anywhere to rewrite it by voice, or hold the Undo key right after dictation to revise or translate your last sentence in place without touching iOS selection handles.
-- **Compact 134 pt Voice Bar**: Half the height of a standard keyboard with zero wasted dead space. Top row morphs in place between branding/status, compact mode badge, and frosted live preview/cursor magnifier; bottom dock puts Undo, Space/Trackpad cursor scrubbing (also available via horizontal drag on idle empty space), voice capsule, two-stage long-press Backspace (0.36 s character repeat, 1.0 s clear-all with Undo recovery), and dynamic Return within one-handed reach, plus automatic search trailing-period stripping and Latin spacing. Respects iOS Reduce Motion.
-- **Network Recovery & Retry**: Compacts fallback uploads to ~28 kbps M4A via hardware `AudioToolbox` and saves failed recordings to App Group cache (`0 KB` resident dirty RAM, 15-minute expiry) for one-tap retry.
-- **Glossary, Local Voice Snippets & Memory Watchdog**: Row-by-row vocabulary list (`SwiftPM`, `wrong -> right`), up to 32 local Voice Snippets (say an exact trigger phrase to insert verbatim text on-device without sending its content to the cleanup LLM, skipping Stage 2 completely), automatic English and Simplified Chinese localization, cumulative official list-price cost estimates (`¥` / `$`), plus a proactive 28 MB idle memory watchdog and a 90 s recording-limit timer warning.
+- **键盘内免跳转收音与双色流式预览**：在键盘扩展内通过常驻热复用的 `AudioWorklet` 直接流式采集 16 kHz PCM，支持按尾音能量自适应收尾（静音松手 0 ms 直发、语中松手保留 120 ms 尾音），实时预览区分已定稿（主色）与待定草稿（浅灰），支持轻点开关、按住说话与三向单指手势（左滑取消、上滑锁定免提、提交型输入框内右滑直发/直搜）。
+- **紧凑模式切换与两段式「用原话」恢复**：键盘右上角单枚胶囊循环切换当前服务商支持的模式（实时流式、两段式、单次直出），唤起即预热 WebSocket（阿里云百炼 `qwen-audio-4-asr-streaming` 自动启用近场移动 VAD 与 SMART 口语顺滑）。两段式下若整理模型改动了口述内容，顶栏会提供 4 秒可点击的「用原话」提示，带光标校验一键换回一阶段原话并支持撤销还原。
+- **选区改字与免选区返工**：选中输入框文字后开口改写；刚上屏后无需拖选区，按住左下角撤销键即可对刚说那句话直接口头改写或翻译，短点仍为撤销整句。
+- **134 pt 紧凑双排语音条**：高度约为传统键盘的一半，零多余留白。上排在品牌状态、模式胶囊与毛玻璃实时预览条之间原地变形；下排单手覆盖撤销/长按返工、空格/触控板移光标（支持顶栏放大镜预览，空白处也可横滑）、语音胶囊、两段式长按退格（0.36 秒逐字连删，1.0 秒清空光标前内容并支持撤销恢复）与动态回车键，并自动处理搜索栏去尾句号与英文续说空格。
+- **断网保护与一键重试**：流式断线自动以硬件 `AudioToolbox` 压缩的 ~28 kbps M4A 补发；无网失败时将当次录音暂存于 App Group 缓存（键盘常驻脏内存 `0 KB`，15 分钟自动过期），切网后可一键重试。
+- **热词词典、本地语音短语与内存看门狗**：逐条管理专词（`SwiftPM`）与纠错映射（`压某 -> YAML`），支持最多 32 条本地语音短语（单独说出触发口令即在本地原样展开，正文不发给整理模型，两段式直接跳过第二阶段 LLM），中英双语随系统自动切换，按各平台官方刊例价分币种（`¥` / `$`）估算费用，并提供 28 MB 闲置内存看门狗与 90 秒长录音提醒。
 
-## Privacy
+## 隐私与数据流向
 
-| Data | Where it goes |
+| 数据类型 | 处理方式 |
 | --- | --- |
-| Audio & transcripts | Sent directly from your iPhone to the API endpoint you select, using an ephemeral `URLSession` with no disk cache, no cookies, and HTTP redirects disabled. |
-| API keys | Stored per provider and endpoint host in the local iOS Keychain shared only between the Voket app and keyboard extension. |
-| History & failed audio | Stored locally in the App Group container (`25` recent text entries; the latest failed recording and any selected text captured for a Speak-to-Edit retry stay retryable for up to 15 minutes and are deleted on the next successful dictation, on the next app or keyboard check after expiry, or immediately via History & Usage). |
-| Telemetry & servers | None. Voket has no backend server, no analytics SDK, and no bundled API keys. |
+| 录音与转写文本 | 由你的 iPhone 直连发往你自己选择的云端 API，全程使用不落盘缓存、无 Cookie 且禁止 3xx 重定向的临时会话。 |
+| API Key | 按服务商与接口域名分槽保存在本机 iOS Keychain 中，仅在 Voket 宿主 App 与键盘扩展间共享。 |
+| 历史与失败录音 | 仅保存在本机 App Group 容器内（明细保留最近 25 条；最近一次失败录音及改写时选中的原文可在 15 分钟内重试，会在下次听写成功、过期后的下次 App/键盘检查时清理，也可在「历史与用量」页立即手动清除）。 |
+| 中转服务器与统计 | 无。Voket 不包含自有后端服务器、统计 SDK，也不内置任何 API Key。 |
 
-## Supported Providers
+## 支持的服务商与模型
 
-| Provider | Modes | Recommended Models |
+| 服务商 | 支持模式 | 推荐模型 |
 | --- | --- | --- |
-| Google Gemini | Real-Time Streaming, Two-Stage, Direct | `gemini-transcribe-live-1`, `gemini-transcribe-1`, `gemini-3.5-flash-lite`, `gemini-helium` |
-| Alibaba Cloud Bailian (DashScope) | Real-Time Streaming, Two-Stage, Direct | `qwen-audio-4-asr-streaming`, `qwen3-asr-flash-realtime`, `qwen-audio-4-asr`, `qwen-flash`, `qwen3-omni-flash` (supports regional `*.maas.aliyuncs.com` workspace domains) |
-| SiliconFlow | Two-Stage | `FunAudioLLM/SenseVoiceSmall` + `Qwen/Qwen2.5-7B-Instruct` |
-| Groq / Mistral / OpenAI / Compatible | Two-Stage, Direct (OpenAI) | `whisper-large-v3-turbo` + `openai/gpt-oss-20b`, `voxtral-mini-latest` + `ministral-8b-latest`, `gpt-4o-mini-transcribe` + `gpt-4o-mini`, `gpt-audio-1.5` |
+| Google Gemini | 实时流式、两段式、单次直出 | `gemini-transcribe-live-1`、`gemini-transcribe-1`、`gemini-3.5-flash-lite`、`gemini-helium` |
+| 阿里云百炼 (DashScope) | 实时流式、两段式、单次直出 | `qwen-audio-4-asr-streaming`、`qwen3-asr-flash-realtime`、`qwen-audio-4-asr`、`qwen-flash`、`qwen3-omni-flash`（兼容新版 `*.maas.aliyuncs.com` 工作空间域名） |
+| 硅基流动 (SiliconFlow) | 两段式 | `FunAudioLLM/SenseVoiceSmall` + `Qwen/Qwen2.5-7B-Instruct` |
+| Groq / Mistral / OpenAI / 兼容接口 | 两段式、单次直出（OpenAI） | `whisper-large-v3-turbo` + `openai/gpt-oss-20b`、`voxtral-mini-latest` + `ministral-8b-latest`、`gpt-4o-mini-transcribe` + `gpt-4o-mini`、`gpt-audio-1.5` |
 
-## Limitations & Tests
+## 使用限制与单元测试
 
-- Requires iOS 18.0+ (iPhone) and **Allow Full Access** enabled for `Voket` so the keyboard extension can access WebKit microphone capture and network sockets.
-- Single recordings are capped at 120 seconds (~3.84 MB raw PCM) to stay within iOS keyboard extension memory limits.
-- Run macOS core tests locally without signing:
+- 需 iOS 18.0 及以上 iPhone，并在键盘设置中开启 **允许完全访问**，否则系统会拦截麦克风采集与网络请求。
+- 单次录音上限为 120 秒（约 3.84 MB 原始 PCM），确保键盘扩展进程内存安全。
+- 无需签名即可在 macOS 运行核心单元测试：
   ```bash
   xcodebuild test -project Voket.xcodeproj -scheme VoketCoreTests -destination 'platform=macOS,arch=arm64'
   ```
 
-## License
+## 开源协议
 
-Voket is licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+本项目基于 **GNU General Public License v3.0 (GPL-3.0)** 开源，详见 [LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
