@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Kianuni/Voket/releases/download/v1.3.0/Voket-v1.3.0-unsigned.ipa"><img src="docs/download-ipa-en.svg" width="268" height="46" alt="Download Voket 1.3.0 IPA"></a><br>
+  <a href="https://github.com/Kianuni/Voket/releases/download/v1.3.1/Voket-v1.3.1-unsigned.ipa"><img src="docs/download-ipa-en.svg" width="268" height="46" alt="Download Voket 1.3.1 IPA"></a><br>
   <sub>iOS 18+ · iPhone · Unsigned arm64 IPA for self-signing · <a href="#get-started">Install guide</a></sub>
 </p>
 
@@ -28,7 +28,7 @@ Voket is an open-source iOS keyboard extension that captures microphone audio di
 
 ### Option 1: Self-sign the release IPA
 
-1. Download `Voket-v1.3.0-unsigned.ipa` from [Releases](https://github.com/Kianuni/Voket/releases/tag/v1.3.0).
+1. Download `Voket-v1.3.1-unsigned.ipa` from [Releases](https://github.com/Kianuni/Voket/releases/tag/v1.3.1).
 2. Re-sign and install with a certificate or tool that supports App Groups (for example a personal Apple Developer certificate, paid sideload certificate via Feather / ESign / Sideloadly, or TrollStore). Standard free 7-day Apple ID profiles strip App Groups on iOS, which prevents the host app and keyboard extension from sharing settings.
 3. Voket reads the live App Group and Keychain Access Group from `embedded.mobileprovision` at runtime, so changing the Bundle ID or Team ID during signing works without editing `Info.plist`.
 
