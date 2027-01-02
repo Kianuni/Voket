@@ -409,11 +409,6 @@ extension VoketKeyboardViewController {
     @objc func spaceTouchDown(_ sender: UIButton, forEvent event: UIEvent?) {
         stopSpaceTrackpadTimer()
         guard coordinator.phase == .idle else { return }
-        // Retry mode preserves instant 1-tap retry without trackpad interception
-        guard coordinator.failedVault.peekValidMeta() == nil else {
-            spaceTouchStartPoint = nil
-            return
-        }
         spaceTouchStartPoint = event?.allTouches?.first?.location(in: view)
         isTrackpadMode = false
         trackpadDidMoveCursor = false
@@ -428,7 +423,6 @@ extension VoketKeyboardViewController {
 
     @objc func spaceTouchDrag(_ sender: UIButton, forEvent event: UIEvent?) {
         guard coordinator.phase == .idle,
-              coordinator.failedVault.peekValidMeta() == nil,
               let start = spaceTouchStartPoint,
               let current = event?.allTouches?.first?.location(in: view)
         else { return }
@@ -453,7 +447,6 @@ extension VoketKeyboardViewController {
         case .changed:
             if !isBackgroundTrackpadPanActive {
                 guard coordinator.phase == .idle,
-                      coordinator.failedVault.peekValidMeta() == nil,
                       TrackpadPanTrigger.shouldActivate(dx: translation.x, dy: translation.y)
                 else { return }
                 isBackgroundTrackpadPanActive = true
@@ -531,7 +524,7 @@ extension VoketKeyboardViewController {
             return
         }
         if inside {
-            spaceOrRetryTapped()
+            spaceTapped()
         }
     }
 
@@ -544,8 +537,8 @@ extension VoketKeyboardViewController {
             after: textDocumentProxy.documentContextAfterInput
         )
         impactLight.impactOccurred()
-        spaceOrRetryButton.backgroundColor = primaryInkBackground
-        spaceOrRetryButton.tintColor = primaryInkForeground
+        spaceButton.backgroundColor = primaryInkBackground
+        spaceButton.tintColor = primaryInkForeground
         renderTrackpadPreview()
         updateUI(animated: true)
     }

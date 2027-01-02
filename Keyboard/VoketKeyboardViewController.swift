@@ -61,9 +61,12 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
     let dismissButton = UIButton(type: .custom)
 
     let topCaptionLabel = UILabel()
+    let retryPillButton = ExpandedHitButton(type: .custom)
     var captionTrailingToModePill: NSLayoutConstraint?
+    var captionTrailingToRetryPill: NSLayoutConstraint?
     var captionTrailingToDismiss: NSLayoutConstraint?
     var isShowingErrorCaption = false
+    var isCompactWidthLayout: Bool?
     var transientCaptionTimer: Timer?
     let livePreviewCard = UIView()
     let livePreviewDot = UIView()
@@ -72,14 +75,16 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
     let liveTimerLabel = UILabel()
 
     let undoButton = UIButton(type: .custom)
-    let spaceOrRetryButton = ExpandedHitButton(type: .custom)
+    let spaceButton = ExpandedHitButton(type: .custom)
     let cancelButton = UIButton(type: .custom)
 
     let haloRingView = UIView()
     let recordButton = UIButton(type: .custom)
     let micIconView = UIImageView()
     let insideWaveformView = WaveformBarsView()
+    let processingStack = UIStackView()
     let recordSpinner = UIActivityIndicatorView(style: .medium)
+    let processingCancelLabel = UILabel()
 
     let backspaceButton = UIButton(type: .custom)
     let returnButton = UIButton(type: .custom)
@@ -114,6 +119,11 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         prewarmStandby()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        applyCompactWidthMetricsIfNeeded()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -617,6 +627,11 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         _ = triggerSavedRetryIfAvailable()
     }
 
+    @objc func retryButtonTapped() {
+        guard coordinator.phase == .idle else { return }
+        _ = triggerSavedRetryIfAvailable()
+    }
+
     @discardableResult
     private func triggerSavedRetryIfAvailable() -> Bool {
         let started = coordinator.retrySavedRecording(
@@ -624,18 +639,17 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             targetKeyboardTypeRawValue: textDocumentProxy.keyboardType?.rawValue
         )
         if started {
-            impactLight.impactOccurred()
+            if coordinator.phase == .processing {
+                impactLight.impactOccurred()
+            }
         } else {
-            updateUtilityButtons()
+            updateIdleHint()
         }
         return started
     }
 
-    @objc func spaceOrRetryTapped() {
+    @objc func spaceTapped() {
         guard coordinator.phase == .idle else { return }
-        if triggerSavedRetryIfAvailable() {
-            return
-        }
         impactLight.impactOccurred()
         textDocumentProxy.insertText(" ")
         let hadRawRestore = (coordinator.pendingRawRestore != nil)

@@ -97,8 +97,10 @@ final class DictationCoordinatorTests: XCTestCase {
         let effect3 = try await completion.next()
         if case .statusNotice(let msg, let isErr, _) = effect3 {
             XCTAssertTrue(isErr)
-            XCTAssertTrue(msg.contains("↻"))
-            XCTAssertTrue(msg.contains("1s"))
+            let expectedDetail = String(
+                CloudDictationError.networkFailure(VoketL10n.tr("error.offline")).localizedDescription.prefix(24)
+            )
+            XCTAssertEqual(msg, VoketL10n.tr("coordinator.status.failed_saved_with_detail", 1, expectedDetail))
         } else {
             XCTFail("Expected stashed retry notice, got \(effect3)")
         }

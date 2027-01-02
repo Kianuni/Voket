@@ -148,6 +148,24 @@ extension VoketKeyboardViewController {
         topCaptionLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(retryCaptionTapped)))
         topCaptionLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        configureRetryPillButton(compact: false)
+        retryPillButton.hitEdgeInsets = UIEdgeInsets(top: -8, left: -6, bottom: -8, right: -4)
+        retryPillButton.backgroundColor = primaryInkBackground
+        retryPillButton.layer.cornerRadius = 16
+        retryPillButton.layer.cornerCurve = .continuous
+        retryPillButton.layer.borderWidth = 0.6
+        retryPillButton.layer.shadowColor = UIColor.black.cgColor
+        retryPillButton.layer.shadowOpacity = 0.06
+        retryPillButton.layer.shadowRadius = 5
+        retryPillButton.layer.shadowOffset = CGSize(width: 0, height: 1.5)
+        retryPillButton.alpha = 0
+        retryPillButton.isUserInteractionEnabled = false
+        retryPillButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        retryPillButton.setContentHuggingPriority(.required, for: .horizontal)
+        retryPillButton.translatesAutoresizingMaskIntoConstraints = false
+        retryPillButton.addTarget(self, action: #selector(retryButtonTapped), for: .touchUpInside)
+        addTactileFeedback(to: retryPillButton)
+
         livePreviewCard.backgroundColor = frostedPreviewFill
         livePreviewCard.layer.cornerRadius = 16
         livePreviewCard.layer.cornerCurve = .continuous
@@ -197,13 +215,13 @@ extension VoketKeyboardViewController {
         undoButton.addTarget(self, action: #selector(undoTouchUpOutsideOrCancel), for: [.touchUpOutside, .touchCancel])
         addTactileFeedback(to: undoButton)
 
-        configureDockCircleButton(spaceOrRetryButton, systemName: "space", pointSize: 15)
-        spaceOrRetryButton.hitEdgeInsets = UIEdgeInsets(top: -8, left: -4, bottom: -8, right: -6)
-        spaceOrRetryButton.addTarget(self, action: #selector(spaceTouchDown(_:forEvent:)), for: .touchDown)
-        spaceOrRetryButton.addTarget(self, action: #selector(spaceTouchDrag(_:forEvent:)), for: [.touchDragInside, .touchDragOutside])
-        spaceOrRetryButton.addTarget(self, action: #selector(spaceTouchUpInside), for: .touchUpInside)
-        spaceOrRetryButton.addTarget(self, action: #selector(spaceTouchUpOutsideOrCancel), for: [.touchUpOutside, .touchCancel])
-        addTactileFeedback(to: spaceOrRetryButton)
+        configureDockCircleButton(spaceButton, systemName: "space", pointSize: 15)
+        spaceButton.hitEdgeInsets = UIEdgeInsets(top: -8, left: -4, bottom: -8, right: -6)
+        spaceButton.addTarget(self, action: #selector(spaceTouchDown(_:forEvent:)), for: .touchDown)
+        spaceButton.addTarget(self, action: #selector(spaceTouchDrag(_:forEvent:)), for: [.touchDragInside, .touchDragOutside])
+        spaceButton.addTarget(self, action: #selector(spaceTouchUpInside), for: .touchUpInside)
+        spaceButton.addTarget(self, action: #selector(spaceTouchUpOutsideOrCancel), for: [.touchUpOutside, .touchCancel])
+        addTactileFeedback(to: spaceButton)
 
         configureDockCircleButton(cancelButton, systemName: "xmark", pointSize: 14.5)
         cancelButton.alpha = 0
@@ -245,13 +263,33 @@ extension VoketKeyboardViewController {
         insideWaveformView.translatesAutoresizingMaskIntoConstraints = false
 
         recordSpinner.color = primaryInkForeground
-        recordSpinner.hidesWhenStopped = true
+        recordSpinner.hidesWhenStopped = false
         recordSpinner.isUserInteractionEnabled = false
+        recordSpinner.setContentCompressionResistancePriority(.required, for: .horizontal)
         recordSpinner.translatesAutoresizingMaskIntoConstraints = false
+
+        processingCancelLabel.text = VoketL10n.tr("keyboard.action.cancel")
+        processingCancelLabel.font = .systemFont(ofSize: 14, weight: .medium)
+        processingCancelLabel.textColor = primaryInkForeground
+        processingCancelLabel.numberOfLines = 1
+        processingCancelLabel.adjustsFontSizeToFitWidth = true
+        processingCancelLabel.minimumScaleFactor = 0.85
+        processingCancelLabel.isUserInteractionEnabled = false
+        processingCancelLabel.isAccessibilityElement = false
+        processingCancelLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        processingStack.axis = .horizontal
+        processingStack.alignment = .center
+        processingStack.spacing = 6
+        processingStack.alpha = 0
+        processingStack.isUserInteractionEnabled = false
+        processingStack.translatesAutoresizingMaskIntoConstraints = false
+        processingStack.addArrangedSubview(recordSpinner)
+        processingStack.addArrangedSubview(processingCancelLabel)
 
         recordButton.addSubview(micIconView)
         recordButton.addSubview(insideWaveformView)
-        recordButton.addSubview(recordSpinner)
+        recordButton.addSubview(processingStack)
 
         configureDockCircleButton(backspaceButton, systemName: "delete.left", pointSize: 15.5)
         backspaceButton.addTarget(self, action: #selector(backspaceTouchDown), for: .touchDown)
@@ -263,8 +301,8 @@ extension VoketKeyboardViewController {
         addTactileFeedback(to: returnButton)
 
         for sub in [
-            brandStack, modePill, dismissButton, topCaptionLabel, livePreviewCard,
-            haloRingView, undoButton, spaceOrRetryButton, cancelButton,
+            brandStack, modePill, retryPillButton, dismissButton, topCaptionLabel, livePreviewCard,
+            haloRingView, undoButton, spaceButton, cancelButton,
             recordButton, backspaceButton, returnButton,
         ] {
             view.addSubview(sub)
@@ -276,8 +314,10 @@ extension VoketKeyboardViewController {
         let heroGap: CGFloat = 12
 
         let trailingToMode = topCaptionLabel.trailingAnchor.constraint(lessThanOrEqualTo: modePill.leadingAnchor, constant: -10)
+        let trailingToRetry = topCaptionLabel.trailingAnchor.constraint(lessThanOrEqualTo: retryPillButton.leadingAnchor, constant: -10)
         let trailingToDismiss = topCaptionLabel.trailingAnchor.constraint(lessThanOrEqualTo: dismissButton.leadingAnchor, constant: -10)
         captionTrailingToModePill = trailingToMode
+        captionTrailingToRetryPill = trailingToRetry
         captionTrailingToDismiss = trailingToDismiss
         trailingToMode.isActive = true
 
@@ -298,6 +338,10 @@ extension VoketKeyboardViewController {
             modePill.centerYAnchor.constraint(equalTo: livePreviewCard.centerYAnchor),
             modePill.trailingAnchor.constraint(equalTo: dismissButton.leadingAnchor, constant: -7),
             modePill.heightAnchor.constraint(equalToConstant: 32),
+
+            retryPillButton.centerYAnchor.constraint(equalTo: livePreviewCard.centerYAnchor),
+            retryPillButton.trailingAnchor.constraint(equalTo: dismissButton.leadingAnchor, constant: -7),
+            retryPillButton.heightAnchor.constraint(equalToConstant: 32),
 
             topCaptionLabel.centerYAnchor.constraint(equalTo: livePreviewCard.centerYAnchor),
             topCaptionLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 18),
@@ -322,13 +366,13 @@ extension VoketKeyboardViewController {
             undoButton.widthAnchor.constraint(equalToConstant: dockKeySize),
             undoButton.heightAnchor.constraint(equalToConstant: dockKeySize),
 
-            spaceOrRetryButton.leadingAnchor.constraint(equalTo: undoButton.trailingAnchor, constant: pairSpacing),
-            spaceOrRetryButton.centerYAnchor.constraint(equalTo: recordButton.centerYAnchor),
-            spaceOrRetryButton.widthAnchor.constraint(equalToConstant: dockKeySize),
-            spaceOrRetryButton.heightAnchor.constraint(equalToConstant: dockKeySize),
+            spaceButton.leadingAnchor.constraint(equalTo: undoButton.trailingAnchor, constant: pairSpacing),
+            spaceButton.centerYAnchor.constraint(equalTo: recordButton.centerYAnchor),
+            spaceButton.widthAnchor.constraint(equalToConstant: dockKeySize),
+            spaceButton.heightAnchor.constraint(equalToConstant: dockKeySize),
 
-            cancelButton.centerXAnchor.constraint(equalTo: spaceOrRetryButton.centerXAnchor),
-            cancelButton.centerYAnchor.constraint(equalTo: spaceOrRetryButton.centerYAnchor),
+            cancelButton.centerXAnchor.constraint(equalTo: spaceButton.centerXAnchor),
+            cancelButton.centerYAnchor.constraint(equalTo: spaceButton.centerYAnchor),
             cancelButton.widthAnchor.constraint(equalToConstant: dockKeySize),
             cancelButton.heightAnchor.constraint(equalToConstant: dockKeySize),
 
@@ -342,7 +386,7 @@ extension VoketKeyboardViewController {
             backspaceButton.widthAnchor.constraint(equalToConstant: dockKeySize),
             backspaceButton.heightAnchor.constraint(equalToConstant: dockKeySize),
 
-            recordButton.leadingAnchor.constraint(equalTo: spaceOrRetryButton.trailingAnchor, constant: heroGap),
+            recordButton.leadingAnchor.constraint(equalTo: spaceButton.trailingAnchor, constant: heroGap),
             recordButton.trailingAnchor.constraint(equalTo: backspaceButton.leadingAnchor, constant: -heroGap),
             recordButton.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -10),
             recordButton.heightAnchor.constraint(equalToConstant: 54),
@@ -360,19 +404,55 @@ extension VoketKeyboardViewController {
             insideWaveformView.widthAnchor.constraint(equalToConstant: 58),
             insideWaveformView.heightAnchor.constraint(equalToConstant: 30),
 
-            recordSpinner.centerXAnchor.constraint(equalTo: recordButton.centerXAnchor),
-            recordSpinner.centerYAnchor.constraint(equalTo: recordButton.centerYAnchor),
+            processingStack.centerXAnchor.constraint(equalTo: recordButton.centerXAnchor),
+            processingStack.centerYAnchor.constraint(equalTo: recordButton.centerYAnchor),
+            processingStack.leadingAnchor.constraint(greaterThanOrEqualTo: recordButton.leadingAnchor, constant: 8),
+            processingStack.trailingAnchor.constraint(lessThanOrEqualTo: recordButton.trailingAnchor, constant: -8),
         ])
 
         refreshLayerBorders()
         refreshDynamicReturnKey()
     }
 
+    func configureRetryPillButton(compact: Bool) {
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(
+            systemName: "arrow.clockwise",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: compact ? 11.5 : 12.5, weight: .semibold)
+        )
+        config.imagePadding = compact ? 3.5 : 4.5
+        config.contentInsets = NSDirectionalEdgeInsets(
+            top: 0,
+            leading: compact ? 8.5 : 11,
+            bottom: 0,
+            trailing: compact ? 8.5 : 11
+        )
+        config.baseForegroundColor = primaryInkForeground
+        config.titleLineBreakMode = .byClipping
+        var titleAttr = AttributeContainer()
+        titleAttr.font = .systemFont(ofSize: 13, weight: .semibold)
+        config.attributedTitle = AttributedString(VoketL10n.tr("keyboard.action.retry"), attributes: titleAttr)
+        retryPillButton.configuration = config
+    }
+
+    func applyCompactWidthMetricsIfNeeded() {
+        let width = view.bounds.width
+        guard width > 0 else { return }
+        let compact = width <= 350
+        guard isCompactWidthLayout != compact else { return }
+        isCompactWidthLayout = compact
+        processingStack.spacing = compact ? 4 : 6
+        processingCancelLabel.font = .systemFont(ofSize: compact ? 13 : 14, weight: .medium)
+        configureRetryPillButton(compact: compact)
+    }
+
     func refreshLayerBorders() {
         livePreviewCard.layer.borderColor = subtleBorderColor.cgColor
         recordButton.layer.borderColor = heroSpecularRimColor.cgColor
+        retryPillButton.layer.borderColor = heroSpecularRimColor.cgColor
+        retryPillButton.setNeedsUpdateConfiguration()
         modePill.layer.borderColor = subtleBorderColor.cgColor
-        for key in [dismissButton, undoButton, spaceOrRetryButton, cancelButton, backspaceButton, returnButton] {
+        for key in [dismissButton, undoButton, spaceButton, cancelButton, backspaceButton, returnButton] {
             key.layer.borderColor = subtleBorderColor.cgColor
         }
     }
@@ -506,7 +586,7 @@ extension VoketKeyboardViewController {
             updateUI(statusMessage: VoketL10n.tr("keyboard.error.missing_key", settings.asrShortVendorName), isError: true, animated: false)
         } else if let pendingMeta = coordinator.failedVault.peekValidMeta() {
             let secs = max(1, Int(pendingMeta.audioSeconds.rounded()))
-            updateUI(statusMessage: VoketL10n.tr("keyboard.status.retry_saved", secs), isError: true, animated: false)
+            updateUI(statusMessage: VoketL10n.tr("keyboard.status.retry_saved", secs), isError: false, animated: false)
         } else if currentSelectedText() != nil {
             updateUI(statusMessage: VoketL10n.tr("keyboard.status.selected_to_edit"), isError: false, animated: false)
         } else {
@@ -541,6 +621,23 @@ extension VoketKeyboardViewController {
         animated: Bool,
         autoDismissAfter: TimeInterval? = nil
     ) {
+        let phase = coordinator.phase
+        let isFocusedVoiceMode = (phase == .startingMic || phase == .recording || phase == .processing)
+        let showTopPreviewCard = isFocusedVoiceMode || isTrackpadMode
+        if showTopPreviewCard {
+            transientCaptionTimer?.invalidate()
+            transientCaptionTimer = nil
+        }
+        let settings = coordinator.activeSettings
+        let canTriggerSavedRetry = hasFullAccess
+            && AVAudioApplication.shared.recordPermission == .granted
+            && settings.hasValidASREndpoint
+            && !coordinator.configStore.resolvedAPIKeys(for: settings).asrKey.isEmpty
+        let showRetryPill = !showTopPreviewCard
+            && phase == .idle
+            && canTriggerSavedRetry
+            && coordinator.failedVault.peekValidMeta() != nil
+
         if let statusMessage {
             transientCaptionTimer?.invalidate()
             transientCaptionTimer = nil
@@ -548,7 +645,7 @@ extension VoketKeyboardViewController {
             isShowingErrorCaption = isError && !statusMessage.isEmpty
             if isShowingErrorCaption {
                 topCaptionLabel.textColor = .systemRed
-            } else if coordinator.pendingRawRestore != nil {
+            } else if coordinator.pendingRawRestore != nil || showRetryPill {
                 topCaptionLabel.textColor = .label
             } else {
                 topCaptionLabel.textColor = mutedCaptionColor
@@ -564,31 +661,36 @@ extension VoketKeyboardViewController {
             }
         }
 
-        let phase = coordinator.phase
-        let isFocusedVoiceMode = (phase == .startingMic || phase == .recording || phase == .processing)
-        let showTopPreviewCard = isFocusedVoiceMode || isTrackpadMode
-        if showTopPreviewCard {
-            transientCaptionTimer?.invalidate()
-            transientCaptionTimer = nil
-        }
         let isCapturingVoice = (phase == .startingMic || phase == .recording)
         let showAutoSendCue = isCapturingVoice && isTrackingHeroHold && canAutoSendForActiveHold && !isHandsFreeLocked
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
         let hasCaption = (topCaptionLabel.text?.isEmpty == false)
         let showErrorBanner = !showTopPreviewCard && isShowingErrorCaption && hasCaption
 
-        topCaptionLabel.isUserInteractionEnabled = !showTopPreviewCard && hasCaption
-        modePill.isUserInteractionEnabled = !showTopPreviewCard && !showErrorBanner
-        captionTrailingToModePill?.isActive = !showErrorBanner
-        captionTrailingToDismiss?.isActive = showErrorBanner
+        topCaptionLabel.isUserInteractionEnabled = !showTopPreviewCard && hasCaption && (coordinator.pendingRawRestore != nil || showRetryPill)
+        retryPillButton.isUserInteractionEnabled = showRetryPill
+        modePill.isUserInteractionEnabled = !showTopPreviewCard && !showErrorBanner && !showRetryPill
+
+        captionTrailingToModePill?.isActive = false
+        captionTrailingToRetryPill?.isActive = false
+        captionTrailingToDismiss?.isActive = false
+        if showRetryPill {
+            captionTrailingToRetryPill?.isActive = true
+        } else if showErrorBanner {
+            captionTrailingToDismiss?.isActive = true
+        } else {
+            captionTrailingToModePill?.isActive = true
+        }
 
         let applyVisuals = {
             self.recordButton.backgroundColor = phase == .loading ? UIColor.systemGray3 : self.primaryInkBackground
             self.recordButton.isEnabled = (phase != .loading)
             self.recordButton.alpha = self.isTrackpadMode ? 0.35 : 1.0
+            self.recordButton.accessibilityLabel = (phase == .processing) ? VoketL10n.tr("keyboard.action.cancel") : nil
 
             self.micIconView.alpha = isFocusedVoiceMode ? 0 : 1
             self.insideWaveformView.alpha = isCapturingVoice ? 1 : 0
+            self.processingStack.alpha = phase == .processing ? 1 : 0
             if phase == .processing {
                 self.recordSpinner.startAnimating()
             } else {
@@ -599,7 +701,8 @@ extension VoketKeyboardViewController {
             let dockChromeAlpha: CGFloat = (isFocusedVoiceMode || self.isTrackpadMode) ? 0 : 1
             self.brandStack.alpha = (showTopPreviewCard || hasCaption) ? 0 : 1
             self.topCaptionLabel.alpha = (!showTopPreviewCard && hasCaption) ? 1 : 0
-            self.modePill.alpha = showErrorBanner ? 0 : topChromeAlpha
+            self.retryPillButton.alpha = showRetryPill ? 1 : 0
+            self.modePill.alpha = (showErrorBanner || showRetryPill) ? 0 : topChromeAlpha
             self.dismissButton.alpha = topChromeAlpha
 
             self.livePreviewCard.alpha = showTopPreviewCard ? 1 : 0
@@ -645,7 +748,7 @@ extension VoketKeyboardViewController {
             } else {
                 self.undoButton.alpha = (isFocusedVoiceMode || self.isTrackpadMode) ? 0 : (self.coordinator.lastUndoAction != nil ? 1.0 : 0.38)
             }
-            self.spaceOrRetryButton.alpha = isFocusedVoiceMode ? 0 : 1
+            self.spaceButton.alpha = isFocusedVoiceMode ? 0 : 1
             self.backspaceButton.alpha = dockChromeAlpha
             if showAutoSendCue {
                 self.returnButton.alpha = self.activeDragZone == .autoSend ? 1.0 : 0.55
@@ -698,26 +801,19 @@ extension VoketKeyboardViewController {
         }
 
         if isTrackpadMode {
-            spaceOrRetryButton.setImage(
+            spaceButton.setImage(
                 UIImage(systemName: "space", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)),
                 for: .normal
             )
-            spaceOrRetryButton.backgroundColor = primaryInkBackground
-            spaceOrRetryButton.tintColor = primaryInkForeground
-        } else if isIdle && coordinator.failedVault.peekValidMeta() != nil {
-            spaceOrRetryButton.setImage(
-                UIImage(systemName: "arrow.clockwise", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)),
-                for: .normal
-            )
-            spaceOrRetryButton.backgroundColor = primaryInkBackground
-            spaceOrRetryButton.tintColor = primaryInkForeground
+            spaceButton.backgroundColor = primaryInkBackground
+            spaceButton.tintColor = primaryInkForeground
         } else {
-            spaceOrRetryButton.setImage(
+            spaceButton.setImage(
                 UIImage(systemName: "space", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)),
                 for: .normal
             )
-            spaceOrRetryButton.backgroundColor = frostedKeyFill
-            spaceOrRetryButton.tintColor = .label
+            spaceButton.backgroundColor = frostedKeyFill
+            spaceButton.tintColor = .label
         }
     }
 }

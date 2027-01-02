@@ -89,6 +89,10 @@ final class AppResourceTests: XCTestCase {
         XCTAssertEqual(VoketL10n.tr("app.status.ready", languageCode: "zh-Hans"), "已就绪")
         XCTAssertEqual(VoketL10n.tr("mode.short.twostage", languageCode: "en"), "2-Step")
         XCTAssertEqual(VoketL10n.tr("mode.short.twostage", languageCode: "zh-Hans"), "两段")
+        XCTAssertEqual(VoketL10n.tr("keyboard.action.retry", languageCode: "en"), "Retry")
+        XCTAssertEqual(VoketL10n.tr("keyboard.action.retry", languageCode: "zh-Hans"), "重试")
+        XCTAssertEqual(VoketL10n.tr("keyboard.action.cancel", languageCode: "en"), "Cancel")
+        XCTAssertEqual(VoketL10n.tr("keyboard.action.cancel", languageCode: "zh-Hans"), "取消")
 
         // Verify legacy pricing estimator also recognizes localized English provider summaries
         let enBailianEntry = DictationHistoryEntry(

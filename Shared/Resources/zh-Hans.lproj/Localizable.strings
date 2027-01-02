@@ -203,8 +203,10 @@
 "keyboard.status.restored_raw" = "已用原话";
 "keyboard.status.undo_cursor_moved" = "光标已移动 · 无法撤销";
 "keyboard.status.cleared_before_cursor" = "已清空 · 点撤销可恢复";
-"keyboard.status.retry_saved" = "↻ 上次 %ds 录音已保留 · 点此重试";
+"keyboard.status.retry_saved" = "上次 %d 秒录音已保留";
 "keyboard.status.selected_to_edit" = "已选中 · 开口改写";
+"keyboard.action.retry" = "重试";
+"keyboard.action.cancel" = "取消";
 "keyboard.complete.revised_last" = "已改写上句 · %@%@";
 "keyboard.complete.submitted" = "已提交 · %@%@";
 "keyboard.complete.edited" = "已改写 · %@%@";
@@ -222,7 +224,7 @@
 "coordinator.error.interrupted" = "录音被中断（%@）";
 "coordinator.error.mic_start_failed" = "麦克风启动失败：%@";
 "coordinator.vault.paused_reason" = "用户手动暂停";
-"coordinator.status.paused_saved" = "↻ 已暂停（%ds 录音已保留）· 点此重试";
+"coordinator.status.paused_saved" = "已暂停 · %d 秒录音已保留";
 "coordinator.status.no_speech" = "未检测到人声";
 "coordinator.preview.fallback_retrying" = "网络重连补发中…";
 "coordinator.preview.revising_last" = "正在改写上句…";
@@ -234,9 +236,9 @@
 "coordinator.preview.applying_edit" = "正在按指令改写…";
 "coordinator.status.edit_unchanged" = "未识别到改写结果 · 已保留原文";
 "coordinator.status.no_text" = "未识别到有效文字";
-"coordinator.status.failed_saved_with_detail" = "↻ %ds 已保留（%@）· 点此重试";
-"coordinator.status.failed_saved" = "↻ %ds 已保留 · 点此重试";
-"coordinator.status.retry_clear_selection" = "请先取消选区再重试 · 录音已保留";
+"coordinator.status.failed_saved_with_detail" = "%d 秒已保留 · %@";
+"coordinator.status.failed_saved" = "%d 秒录音已保留";
+"coordinator.status.retry_clear_selection" = "请先取消选区再重试";
 "capture.error.start_failed" = "启动录音失败：%@";
 
 /* Network, Errors & Connectivity */

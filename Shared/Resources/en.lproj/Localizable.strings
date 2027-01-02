@@ -203,8 +203,10 @@
 "keyboard.status.restored_raw" = "Restored raw";
 "keyboard.status.undo_cursor_moved" = "Cursor moved · Cannot undo";
 "keyboard.status.cleared_before_cursor" = "Cleared · Tap Undo to restore";
-"keyboard.status.retry_saved" = "↻ %ds recording saved · Tap to retry";
+"keyboard.status.retry_saved" = "%ds recording saved";
 "keyboard.status.selected_to_edit" = "Selected · Speak to edit";
+"keyboard.action.retry" = "Retry";
+"keyboard.action.cancel" = "Cancel";
 "keyboard.complete.revised_last" = "Revised · %@%@";
 "keyboard.complete.submitted" = "Sent · %@%@";
 "keyboard.complete.edited" = "Edited · %@%@";
@@ -222,7 +224,7 @@
 "coordinator.error.interrupted" = "Recording interrupted (%@)";
 "coordinator.error.mic_start_failed" = "Microphone failed: %@";
 "coordinator.vault.paused_reason" = "Paused by user";
-"coordinator.status.paused_saved" = "↻ Paused (%ds saved) · Tap to retry";
+"coordinator.status.paused_saved" = "Paused · %ds saved";
 "coordinator.status.no_speech" = "No speech detected";
 "coordinator.preview.fallback_retrying" = "Reconnecting & retrying…";
 "coordinator.preview.revising_last" = "Revising last sentence…";
@@ -234,9 +236,9 @@
 "coordinator.preview.applying_edit" = "Applying edit…";
 "coordinator.status.edit_unchanged" = "No changes made · Original preserved";
 "coordinator.status.no_text" = "No speech recognized";
-"coordinator.status.failed_saved_with_detail" = "↻ %ds saved (%@) · Tap to retry";
-"coordinator.status.failed_saved" = "↻ %ds saved · Tap to retry";
-"coordinator.status.retry_clear_selection" = "Clear selection to retry · Recording saved";
+"coordinator.status.failed_saved_with_detail" = "%ds saved · %@";
+"coordinator.status.failed_saved" = "%ds recording saved";
+"coordinator.status.retry_clear_selection" = "Clear selection to retry";
 "capture.error.start_failed" = "Failed to start recording: %@";
 
 /* Network, Errors & Connectivity */
