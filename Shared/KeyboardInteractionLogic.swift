@@ -466,3 +466,66 @@ public struct CursorTrackpadState: Sendable {
         )
     }
 }
+
+// MARK: - Runtime-Safe Objective-C Document Identifier Reader
+
+/// Safely reads Objective-C `UITextDocumentProxy.documentIdentifier` without crashing if
+/// `_UITextDocumentInterface` returns `nil` at runtime despite UIKit's `nonnull NSUUID *` header.
+public enum SafeDocumentIdentifier {
+    private static let selector = Selector(("documentIdentifier"))
+
+    public static func read(from proxy: AnyObject?) -> UUID? {
+        guard let proxy,
+              proxy.responds(to: selector),
+              let unmanaged = proxy.perform(selector)
+        else { return nil }
+        return (unmanaged.takeUnretainedValue() as? NSUUID) as UUID?
+    }
+}
+
+// MARK: - External / Bluetooth Audio Input Badge Display
+
+public struct ExternalMicDisplay: Equatable, Sendable {
+    public let symbolName: String
+    public let shortName: String
+}
+
+/// Resolves a concise icon + short label strictly for external/Bluetooth microphones.
+/// Returns `nil` for built-in iPhone/iPad microphones so the normal built-in path adds zero UI chrome.
+public enum AudioInputDisplay {
+    public static func externalDisplay(for rawLabel: String?) -> ExternalMicDisplay? {
+        guard let raw = rawLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let lower = raw.lowercased()
+        if lower.contains("iphone") || lower.contains("ipad") || lower.contains("built-in") || lower.contains("built in") || raw.contains("内置") {
+            return nil
+        }
+
+        let symbol: String
+        if lower.contains("airpods max") {
+            symbol = "airpodsmax"
+        } else if lower.contains("airpods pro") {
+            symbol = "airpodspro"
+        } else if lower.contains("airpods") {
+            symbol = "airpods.gen3"
+        } else if lower.contains("beats") || lower.contains("headphone") || lower.contains("earbud") || lower.contains("buds") || lower.contains("bluetooth") || raw.contains("耳机") {
+            symbol = "headphones"
+        } else {
+            symbol = "mic.badge.plus"
+        }
+
+        var short = raw
+        if let range = short.range(of: "’s ") ?? short.range(of: "'s ") {
+            let suffix = String(short[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !suffix.isEmpty { short = suffix }
+        } else if let range = short.range(of: "的") {
+            let suffix = String(short[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !suffix.isEmpty { short = suffix }
+        }
+        if short.count > 12 {
+            short = String(short.prefix(11)) + "…"
+        }
+        return ExternalMicDisplay(symbolName: symbol, shortName: short)
+    }
+}

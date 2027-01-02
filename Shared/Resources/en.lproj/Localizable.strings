@@ -191,7 +191,7 @@
 "keyboard.drag.cancel" = "Release to cancel";
 "keyboard.trackpad.empty" = "Slide to move cursor";
 "keyboard.notice.cursor_moved" = "Cursor moved · Saved to History";
-"keyboard.notice.field_switched" = "Field changed · Saved to History";
+"keyboard.notice.field_switched" = "Field changed";
 "keyboard.error.full_access" = "Enable Allow Full Access in Settings";
 "keyboard.error.mic_permission" = "Open Voket to allow Microphone";
 "keyboard.error.missing_endpoint" = "Enter API base URL in Voket";
@@ -205,8 +205,12 @@
 "keyboard.status.cleared_before_cursor" = "Cleared · Tap Undo to restore";
 "keyboard.status.retry_saved" = "%ds recording saved";
 "keyboard.status.selected_to_edit" = "Selected · Speak to edit";
+"keyboard.status.inserted" = "Inserted";
+"keyboard.status.copied" = "Copied";
 "keyboard.action.retry" = "Retry";
 "keyboard.action.cancel" = "Cancel";
+"keyboard.action.insert" = "Insert";
+"keyboard.action.copy" = "Copy";
 "keyboard.complete.revised_last" = "Revised · %@%@";
 "keyboard.complete.submitted" = "Sent · %@%@";
 "keyboard.complete.edited" = "Edited · %@%@";
@@ -224,6 +228,7 @@
 "coordinator.error.interrupted" = "Recording interrupted (%@)";
 "coordinator.error.mic_start_failed" = "Microphone failed: %@";
 "coordinator.vault.paused_reason" = "Paused by user";
+"coordinator.vault.screen_locked_reason" = "Interrupted by lock or switch";
 "coordinator.status.paused_saved" = "Paused · %ds saved";
 "coordinator.status.no_speech" = "No speech detected";
 "coordinator.preview.fallback_retrying" = "Reconnecting & retrying…";
@@ -240,6 +245,7 @@
 "coordinator.status.failed_saved" = "%ds recording saved";
 "coordinator.status.retry_clear_selection" = "Clear selection to retry";
 "capture.error.start_failed" = "Failed to start recording: %@";
+"capture.error.no_audio_frames" = "Microphone delivered no audio frames";
 
 /* Network, Errors & Connectivity */
 "error.missing_api_key" = "Missing %@ API key. Please add it in the Voket app.";

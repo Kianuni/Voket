@@ -188,4 +188,21 @@ extension KeyboardDictationCoordinator {
         let document = documentIdentifier ?? edits.lastDocument ?? targetIdentityProvider?().documentIdentifier
         edits.recordInsertion(rawText, replacing: previousPolishedText, in: document)
     }
+
+    // MARK: - Cross-Field Blocked Transcript Recovery
+
+    public func consumeBlockedRecoveryText() -> String? {
+        defer { pendingBlockedRecoveryText = nil }
+        return pendingBlockedRecoveryText
+    }
+
+    public func clearPendingBlockedRecovery() {
+        pendingBlockedRecoveryText = nil
+    }
+
+    public func recordManualInsertionUndo(_ text: String, documentIdentifier: UUID? = nil) {
+        guard !text.isEmpty else { return }
+        let document = documentIdentifier ?? targetIdentityProvider?().documentIdentifier
+        edits.recordInsertion(text, replacing: nil, in: document)
+    }
 }

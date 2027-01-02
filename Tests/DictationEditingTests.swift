@@ -215,4 +215,88 @@ final class DictationEditingTests: XCTestCase {
             guard case .statusNotice = effect else { return XCTFail("Empty rewrite must preserve source. Received \(effect)") }
         }
     }
+
+    @MainActor
+    func testLiveStreamAppliesLocalAliasReplacementBeforeDelivery() async throws {
+        try await withFixture(preset: .dashscopeLiveStream) { coordinator, socket, fixture in
+            var settings = coordinator.activeSettings
+            settings.customVocabularyText = "压某 -> YAML\nsequel lite -> SQLite"
+            try fixture.configure(settings)
+            socket.resultToReturn = LiveTranscribeResult(
+                finalText: "用压某和 Sequel Lite 跑通",
+                usage: nil,
+                postStopMs: 25
+            )
+            let effect = try await submit(coordinator)
+            guard case .insertedText(let text, false, _, _) = effect else {
+                return XCTFail("Expected .insertedText, got \(effect)")
+            }
+            XCTAssertEqual(text, "用YAML和 SQLite 跑通")
+        }
+    }
+
+    @MainActor
+    func testBlockedTargetSwitchRetainsRecoveryTextAndSupportsManualInsertUndo() async throws {
+        let fixture = try DictationFixture()
+        defer { fixture.cleanUp() }
+        var settings = VoketSettings.defaultSettings()
+        settings.applyPreset(.dashscopeLiveStream)
+        try fixture.configure(settings)
+
+        let socket = MockRealtimeSession()
+        socket.resultToReturn = LiveTranscribeResult(finalText: "切框保留文本", usage: nil, postStopMs: 18)
+        let coord = fixture.makeCoordinator { _, _, _ in socket }
+
+        let docA = UUID()
+        let docB = UUID()
+        var currentDoc = docA
+        coord.insertionContextProvider = { (true, false, 0) }
+        coord.targetIdentityProvider = { (currentDoc, nil) }
+        _ = coord.markCaptureReady()
+
+        let completion = CompletionRecorder(coord)
+        try coord.prepareToStartRecording(selectedText: nil, targetKeyboardTypeRawValue: 0)
+        coord.noteCaptureStarted()
+        coord.appendCapturedAudio(audiblePCMData(), rms: 0.12)
+        currentDoc = docB
+        coord.noteStopInitiated()
+        coord.handleCaptureEnded(.stoppedByUser)
+
+        let effect = try await completion.next()
+        XCTAssertEqual(effect, .blockedByTargetSwitch(showNoticeIfVisible: true))
+        XCTAssertEqual(coord.pendingBlockedRecoveryText, "切框保留文本")
+
+        let recovered = try XCTUnwrap(coord.consumeBlockedRecoveryText())
+        XCTAssertEqual(recovered, "切框保留文本")
+        XCTAssertNil(coord.pendingBlockedRecoveryText)
+
+        coord.recordManualInsertionUndo(recovered, documentIdentifier: docB)
+        let undo = coord.consumeVerifiedUndo(
+            documentContextBeforeInput: "前缀切框保留文本",
+            selectedText: nil,
+            currentDocumentIdentifier: docB
+        )
+        XCTAssertEqual(undo, .deleteText(expectedSuffix: "切框保留文本"))
+    }
+
+    @MainActor
+    func testHostWillResignActiveSavesAudibleRecordingToFailedVault() async throws {
+        let fixture = try DictationFixture()
+        defer { fixture.cleanUp() }
+        var settings = VoketSettings.defaultSettings()
+        settings.applyPreset(.dashscopeLiveStream)
+        try fixture.configure(settings)
+
+        let socket = MockRealtimeSession()
+        let coord = fixture.makeCoordinator { _, _, _ in socket }
+        _ = coord.markCaptureReady()
+
+        try coord.prepareToStartRecording(selectedText: nil, targetKeyboardTypeRawValue: 0)
+        coord.noteCaptureStarted()
+        coord.appendCapturedAudio(audiblePCMData(sampleCount: 16_000), rms: 0.15)
+
+        XCTAssertTrue(coord.handleHostWillResignActive(isCapturing: true))
+        XCTAssertEqual(coord.phase, .idle)
+        XCTAssertNotNil(fixture.vault.peekValidMeta())
+    }
 }

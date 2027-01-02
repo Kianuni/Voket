@@ -191,7 +191,7 @@
 "keyboard.drag.cancel" = "松手取消本次录音";
 "keyboard.trackpad.empty" = "左右滑动移光标";
 "keyboard.notice.cursor_moved" = "光标已移动 · 改写结果已存历史";
-"keyboard.notice.field_switched" = "输入框已切换 · 结果已存入历史";
+"keyboard.notice.field_switched" = "输入框已切换";
 "keyboard.error.full_access" = "请在系统设置中开启「允许完全访问」";
 "keyboard.error.mic_permission" = "请先打开 Voket 授予麦克风权限";
 "keyboard.error.missing_endpoint" = "请先在 Voket 填写完整接口地址";
@@ -205,8 +205,12 @@
 "keyboard.status.cleared_before_cursor" = "已清空 · 点撤销可恢复";
 "keyboard.status.retry_saved" = "上次 %d 秒录音已保留";
 "keyboard.status.selected_to_edit" = "已选中 · 开口改写";
+"keyboard.status.inserted" = "已插入";
+"keyboard.status.copied" = "已复制";
 "keyboard.action.retry" = "重试";
 "keyboard.action.cancel" = "取消";
+"keyboard.action.insert" = "插入";
+"keyboard.action.copy" = "复制";
 "keyboard.complete.revised_last" = "已改写上句 · %@%@";
 "keyboard.complete.submitted" = "已提交 · %@%@";
 "keyboard.complete.edited" = "已改写 · %@%@";
@@ -224,6 +228,7 @@
 "coordinator.error.interrupted" = "录音被中断（%@）";
 "coordinator.error.mic_start_failed" = "麦克风启动失败：%@";
 "coordinator.vault.paused_reason" = "用户手动暂停";
+"coordinator.vault.screen_locked_reason" = "切换或锁屏已保留";
 "coordinator.status.paused_saved" = "已暂停 · %d 秒录音已保留";
 "coordinator.status.no_speech" = "未检测到人声";
 "coordinator.preview.fallback_retrying" = "网络重连补发中…";
@@ -240,6 +245,7 @@
 "coordinator.status.failed_saved" = "%d 秒录音已保留";
 "coordinator.status.retry_clear_selection" = "请先取消选区再重试";
 "capture.error.start_failed" = "启动录音失败：%@";
+"capture.error.no_audio_frames" = "麦克风未采集到音频帧";
 
 /* Network, Errors & Connectivity */
 "error.missing_api_key" = "未配置 %@ API Key，请先在 Voket App 中填写。";

@@ -1,11 +1,17 @@
 import AVFoundation
 import UIKit
 
+/// Enables native iOS keyboard click sounds (`UIDevice.current.playInputClick()`) when enabled in Settings.
+private final class VoketKeyboardInputView: UIInputView, UIInputViewAudioFeedback {
+    var enableInputClicksWhenVisible: Bool { true }
+}
+
 @objc(VoketKeyboardViewController)
 final class VoketKeyboardViewController: UIInputViewController, UIGestureRecognizerDelegate {
     let capture = WebAudioCapture.shared
     let captureOwnerID = UUID()
     let coordinator = KeyboardDictationCoordinator()
+    nonisolated(unsafe) private var hostLifecycleObservers: [NSObjectProtocol] = []
 
     // Tap-to-toggle + press-and-hold + three-way drag tracking (managed in +Gestures.swift)
     var pressBeganAt: Date?
@@ -62,16 +68,26 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
 
     let topCaptionLabel = UILabel()
     let retryPillButton = ExpandedHitButton(type: .custom)
+    let recoveryPillStack = UIStackView()
+    let recoveryInsertButton = ExpandedHitButton(type: .custom)
+    let recoveryCopyButton = ExpandedHitButton(type: .custom)
     var captionTrailingToModePill: NSLayoutConstraint?
     var captionTrailingToRetryPill: NSLayoutConstraint?
+    var captionTrailingToRecoveryPill: NSLayoutConstraint?
     var captionTrailingToDismiss: NSLayoutConstraint?
     var isShowingErrorCaption = false
     var isCompactWidthLayout: Bool?
+    var isPrimaryCommitReturnKey = false
+    var activeExternalMicDisplay: ExternalMicDisplay?
     var transientCaptionTimer: Timer?
     let livePreviewCard = UIView()
     let livePreviewDot = UIView()
     let liveLockIconView = UIImageView()
     let livePreviewLabel = UILabel()
+    let liveRightMetaStack = UIStackView()
+    let liveMicBadgeStack = UIStackView()
+    let liveMicBadgeIcon = UIImageView()
+    let liveMicBadgeLabel = UILabel()
     let liveTimerLabel = UILabel()
 
     let undoButton = UIButton(type: .custom)
@@ -91,6 +107,16 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
 
     // MARK: - Lifecycle
 
+    override func loadView() {
+        inputView = VoketKeyboardInputView(frame: .zero, inputViewStyle: .keyboard)
+    }
+
+    deinit {
+        for observer in hostLifecycleObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         coordinator.reloadActiveSettings()
@@ -98,9 +124,40 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
             self.refreshLayerBorders()
         }
+        let center = NotificationCenter.default
+        hostLifecycleObservers = [
+            center.addObserver(forName: .NSExtensionHostWillResignActive, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.handleHostResignOrBackground()
+                }
+            },
+            center.addObserver(forName: .NSExtensionHostDidEnterBackground, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.handleHostResignOrBackground()
+                }
+            },
+        ]
         wireCoordinatorCallbacks()
         attachSharedCapture()
         updateUI(statusMessage: nil, animated: false)
+    }
+
+    private func handleHostResignOrBackground() {
+        let wasCapturing = (capture.activeOwnerID == captureOwnerID) && capture.isCapturing
+        guard wasCapturing else { return }
+        stopRecordingDotPulse()
+        resetHeroDragState()
+        isHandsFreeLocked = false
+        isHoldingUndoToRevise = false
+        isCancellingUndoRevise = false
+        applyHoldUndoActiveStyle(active: false)
+        activeExternalMicDisplay = nil
+        _ = coordinator.handleHostWillResignActive(isCapturing: true)
+        capture.stop(immediate: true, ownerID: captureOwnerID)
+    }
+
+    func safeDocumentIdentifier() -> UUID? {
+        SafeDocumentIdentifier.read(from: textDocumentProxy)
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -139,6 +196,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         isHoldingUndoToRevise = false
         isCancellingUndoRevise = false
         isHandsFreeLocked = false
+        activeExternalMicDisplay = nil
         stopRecordingDotPulse()
         resetHeroDragState()
         applyHoldUndoActiveStyle(active: false)
@@ -172,12 +230,16 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             return
         }
         if coordinator.phase == .idle {
+            if coordinator.pendingBlockedRecoveryText != nil {
+                updateUI(animated: false)
+                return
+            }
             if transientCaptionTimer != nil {
                 let hasSelection = currentSelectedText() != nil
                 let rawRestoreInvalidated = coordinator.pendingRawRestore != nil && !coordinator.canExecuteRawRestore(
                     documentContextBeforeInput: textDocumentProxy.documentContextBeforeInput,
                     selectedText: currentSelectedText(),
-                    currentDocumentIdentifier: textDocumentProxy.documentIdentifier
+                    currentDocumentIdentifier: safeDocumentIdentifier()
                 )
                 let hasUrgentIdleState = !hasFullAccess
                     || AVAudioApplication.shared.recordPermission != .granted
@@ -234,7 +296,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                 return (documentIdentifier: nil, selectedText: nil)
             }
             return (
-                documentIdentifier: self.textDocumentProxy.documentIdentifier,
+                documentIdentifier: self.safeDocumentIdentifier(),
                 selectedText: self.currentSelectedText()
             )
         }
@@ -244,11 +306,14 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             switch newPhase {
             case .loading, .idle:
                 self.savedLivePreviewSegments = nil
+                self.activeExternalMicDisplay = nil
                 self.isHandsFreeLocked = false
                 self.resetHeroDragState()
                 self.liveTimerLabel.textColor = self.mutedCaptionColor
+                self.updateLiveMicBadge()
             case .startingMic:
                 self.savedLivePreviewSegments = nil
+                self.activeExternalMicDisplay = nil
                 self.liveTimerLabel.text = "00:00"
                 self.liveTimerLabel.textColor = self.mutedCaptionColor
                 self.updateUI(statusMessage: nil, animated: true)
@@ -256,6 +321,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                 self.impactRigid.impactOccurred(intensity: 0.72)
                 self.updateUI(statusMessage: nil, animated: true)
             case .processing:
+                self.activeExternalMicDisplay = nil
                 self.isHandsFreeLocked = false
                 self.resetHeroDragState()
                 self.liveTimerLabel.text = ""
@@ -322,7 +388,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                     self.coordinator.recordTrailingReplacementApplied(
                         newText: replacement,
                         replacedSuffix: expectedSuffix,
-                        documentIdentifier: self.textDocumentProxy.documentIdentifier
+                        documentIdentifier: self.safeDocumentIdentifier()
                     )
                     self.notificationHaptic.notificationOccurred(.success)
                     self.updateUI(statusMessage: statusMessage, isError: false, animated: true, autoDismissAfter: autoDismissAfter)
@@ -374,8 +440,11 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                     self.capture.prewarmEngine(ownerID: self.captureOwnerID)
                 }
             },
-            onStarted: { [weak self] in
-                self?.coordinator.noteCaptureStarted()
+            onStarted: { [weak self] micLabel in
+                guard let self else { return }
+                self.activeExternalMicDisplay = AudioInputDisplay.externalDisplay(for: micLabel)
+                self.updateLiveMicBadge()
+                self.coordinator.noteCaptureStarted()
             },
             onAudio: { [weak self] chunk, rms in
                 self?.coordinator.appendCapturedAudio(chunk, rms: rms)
@@ -388,7 +457,9 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                 switch reason {
                 case .stoppedByUser:
                     // Fire stop haptic strictly after mic capture + post-roll finishes so the tap motor is never recorded
-                    self.impactLight.impactOccurred()
+                    if self.coordinator.phase != .idle {
+                        self.impactLight.impactOccurred()
+                    }
                     mapped = .stoppedByUser
                 case .interrupted(let detail):
                     mapped = .interrupted(detail)
@@ -521,12 +592,13 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         guard let command = coordinator.consumeVerifiedUndo(
             documentContextBeforeInput: textDocumentProxy.documentContextBeforeInput,
             selectedText: currentSelectedText(),
-            currentDocumentIdentifier: textDocumentProxy.documentIdentifier
+            currentDocumentIdentifier: safeDocumentIdentifier()
         ) else { return }
 
         switch command {
         case .deleteText(let expectedSuffix):
             if deleteVerifiedSuffix(expectedSuffix) {
+                UIDevice.current.playInputClick()
                 impactLight.impactOccurred()
                 updateUI(statusMessage: VoketL10n.tr("keyboard.status.undone"), animated: true, autoDismissAfter: 2.0)
             } else {
@@ -536,6 +608,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         case .replaceText(let expectedSuffix, let restoreText):
             if deleteVerifiedSuffix(expectedSuffix) {
                 textDocumentProxy.insertText(restoreText)
+                UIDevice.current.playInputClick()
                 impactLight.impactOccurred()
                 updateUI(statusMessage: VoketL10n.tr("keyboard.status.restored_original"), animated: true, autoDismissAfter: 2.2)
             } else {
@@ -543,6 +616,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
                 updateUI(statusMessage: VoketL10n.tr("keyboard.status.undo_cursor_moved"), isError: false, animated: true, autoDismissAfter: 2.4)
             }
         case .insertText(let text):
+            UIDevice.current.playInputClick()
             impactLight.impactOccurred()
             textDocumentProxy.insertText(text)
             updateUI(statusMessage: VoketL10n.tr("keyboard.status.restored"), animated: true, autoDismissAfter: 2.0)
@@ -553,11 +627,13 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
     }
 
     @objc func returnButtonTapped() {
+        UIDevice.current.playInputClick()
         impactLight.impactOccurred()
         textDocumentProxy.insertText("\n")
-        let hadRawRestore = (coordinator.pendingRawRestore != nil)
+        let hadTransientAction = (coordinator.pendingRawRestore != nil || coordinator.pendingBlockedRecoveryText != nil)
+        coordinator.clearPendingBlockedRecovery()
         coordinator.clearUndo()
-        if hadRawRestore {
+        if hadTransientAction {
             updateIdleHint()
         } else {
             updateUtilityButtons()
@@ -588,14 +664,14 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             if let restored = coordinator.consumeVerifiedRawRestore(
                 documentContextBeforeInput: textDocumentProxy.documentContextBeforeInput,
                 selectedText: currentSelectedText(),
-                currentDocumentIdentifier: textDocumentProxy.documentIdentifier
+                currentDocumentIdentifier: safeDocumentIdentifier()
             ) {
                 if deleteVerifiedSuffix(restored.insertedText) {
                     textDocumentProxy.insertText(restored.rawText)
                     coordinator.recordRawRestoreApplied(
                         rawText: restored.rawText,
                         previousPolishedText: restored.insertedText,
-                        documentIdentifier: textDocumentProxy.documentIdentifier
+                        documentIdentifier: safeDocumentIdentifier()
                     )
                     impactLight.impactOccurred()
                     updateUI(
@@ -632,6 +708,29 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         _ = triggerSavedRetryIfAvailable()
     }
 
+    @objc func recoveryInsertTapped() {
+        guard coordinator.phase == .idle,
+              textDocumentProxy.isSecureTextEntry != true,
+              let text = coordinator.consumeBlockedRecoveryText(),
+              !text.isEmpty
+        else { return }
+        UIDevice.current.playInputClick()
+        impactLight.impactOccurred()
+        textDocumentProxy.insertText(text)
+        coordinator.recordManualInsertionUndo(text, documentIdentifier: safeDocumentIdentifier())
+        updateUI(statusMessage: VoketL10n.tr("keyboard.status.inserted"), isError: false, animated: true, autoDismissAfter: 2.0)
+    }
+
+    @objc func recoveryCopyTapped() {
+        guard coordinator.phase == .idle,
+              let text = coordinator.consumeBlockedRecoveryText(),
+              !text.isEmpty
+        else { return }
+        UIPasteboard.general.string = text
+        impactLight.impactOccurred()
+        updateUI(statusMessage: VoketL10n.tr("keyboard.status.copied"), isError: false, animated: true, autoDismissAfter: 2.0)
+    }
+
     @discardableResult
     private func triggerSavedRetryIfAvailable() -> Bool {
         let started = coordinator.retrySavedRecording(
@@ -650,11 +749,13 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
 
     @objc func spaceTapped() {
         guard coordinator.phase == .idle else { return }
+        UIDevice.current.playInputClick()
         impactLight.impactOccurred()
         textDocumentProxy.insertText(" ")
-        let hadRawRestore = (coordinator.pendingRawRestore != nil)
+        let hadTransientAction = (coordinator.pendingRawRestore != nil || coordinator.pendingBlockedRecoveryText != nil)
+        coordinator.clearPendingBlockedRecovery()
         coordinator.clearUndo()
-        if hadRawRestore {
+        if hadTransientAction {
             updateIdleHint()
         } else {
             updateUtilityButtons()
@@ -694,9 +795,11 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
             backspaceDeletedPieces.append(String(lastChar))
         }
         textDocumentProxy.deleteBackward()
-        let hadRawRestore = (coordinator.pendingRawRestore != nil)
+        UIDevice.current.playInputClick()
+        let hadTransientAction = (coordinator.pendingRawRestore != nil || coordinator.pendingBlockedRecoveryText != nil)
+        coordinator.clearPendingBlockedRecovery()
         coordinator.noteSingleBackspace()
-        if hadRawRestore {
+        if hadTransientAction {
             updateIdleHint()
         } else {
             updateUtilityButtons()
@@ -758,7 +861,7 @@ final class VoketKeyboardViewController: UIInputViewController, UIGestureRecogni
         guard !fullCleared.isEmpty else { return }
 
         impactMedium.impactOccurred()
-        coordinator.recordClearAllUndo(fullCleared, documentIdentifier: textDocumentProxy.documentIdentifier)
+        coordinator.recordClearAllUndo(fullCleared, documentIdentifier: safeDocumentIdentifier())
         updateUI(statusMessage: VoketL10n.tr("keyboard.status.cleared_before_cursor"), isError: false, animated: true, autoDismissAfter: 3.4)
     }
 

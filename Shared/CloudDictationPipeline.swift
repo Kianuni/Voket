@@ -119,11 +119,12 @@ public struct CloudDictationPipeline: Sendable {
 
     private static func encode(_ pcmData: Data, settings: VoketSettings) -> EncodedAudioPayload {
         let trimmed = WAVEncoder.trimmedPCM(pcmData)
+        let normalized = PCM16Normalizer.normalize(trimmed).data
         guard prefersWAVOnly(for: settings) else {
-            return WAVEncoder.encodeCompactUploadPayload(pcmData: trimmed, allowAAC: true)
+            return WAVEncoder.encodeCompactUploadPayload(pcmData: normalized, allowAAC: true)
         }
         return EncodedAudioPayload(
-            data: WAVEncoder.encodeWAV(pcmData: trimmed),
+            data: WAVEncoder.encodeWAV(pcmData: normalized),
             mimeType: "audio/wav",
             fileExtension: "wav",
             openAIInputAudioFormat: "wav"
@@ -225,11 +226,14 @@ public struct CloudDictationPipeline: Sendable {
             return .snippet(snippet)
         }
 
+        let mappings = settings.parsedVocabularyDetail.mappings
+        let aliasApplied = VocabularyAliasReplacer.apply(transcript, mappings: mappings)
+
         if !editTarget.isEmpty {
-            guard route.needsEditPass else { return .transcript(Self.postProcessOutput(transcript)) }
+            guard route.needsEditPass else { return .transcript(Self.postProcessOutput(aliasApplied)) }
             let started = ContinuousClock.now
             let response = try await applySpeakToEdit(
-                commandText: transcript, selectedText: editTarget, settings: settings, keys: keys
+                commandText: aliasApplied, selectedText: editTarget, settings: settings, keys: keys
             )
             // Two-stage editing consumes the cleaned edit directly. Standalone
             // DashScope responses also pass through normal output formatting.
@@ -245,10 +249,10 @@ public struct CloudDictationPipeline: Sendable {
         guard settings.pipelineMode == .twoStage,
               settings.enableCleanupInTwoStage,
               !model.isEmpty,
-              !Self.shouldBypassTwoStageCleanup(rawText: transcript, mappings: settings.parsedVocabularyDetail.mappings)
-        else { return .transcript(Self.postProcessOutput(transcript)) }
+              !Self.shouldBypassTwoStageCleanup(rawText: transcript, mappings: mappings)
+        else { return .transcript(Self.postProcessOutput(aliasApplied)) }
 
-        return .processed(try await polish(transcript, model: model, settings: settings, apiKey: keys.cleanupKey))
+        return .processed(try await polish(aliasApplied, model: model, settings: settings, apiKey: keys.cleanupKey))
     }
 
     private func polish(

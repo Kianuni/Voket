@@ -230,27 +230,93 @@ public enum WebAudioCapturePage {
         // Disable WebRTC VoIP DSP (echoCancellation / noiseSuppression / AGC) so iOS CoreAudio uses
         // lightweight RemoteIO (~150-200 ms startup, preserves Bluetooth stereo A2DP & background music)
         // instead of heavy VoiceProcessingIO (~650-760 ms startup).
-        async function acquireMicStream(audioSession) {
-          const rawConstraints = {
-            audio: {
-              channelCount: 1,
-              echoCancellation: false,
-              noiseSuppression: false,
-              autoGainControl: false,
-            },
-            video: false,
-          };
+        function isBuiltInMicLabel(label) {
+          return /(iphone|ipad|built[- ]?in|内置)/i.test(String(label || ''));
+        }
+
+        async function listAudioInputs() {
+          if (!navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') {
+            return [];
+          }
           try {
-            return await navigator.mediaDevices.getUserMedia(rawConstraints);
+            const all = await navigator.mediaDevices.enumerateDevices();
+            return Array.isArray(all) ? all.filter(d => d && d.kind === 'audioinput') : [];
+          } catch (_) {
+            return [];
+          }
+        }
+
+        function pickExternalMic(inputs) {
+          return inputs.find(d => d.deviceId && d.label && !isBuiltInMicLabel(d.label)) || null;
+        }
+
+        async function acquireMicStream(audioSession) {
+          const baseAudio = {
+            channelCount: 1,
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+          };
+          const preInputs = await listAudioInputs();
+          const preExternal = pickExternalMic(preInputs);
+          const initialAudio = preExternal
+            ? Object.assign({}, baseAudio, { deviceId: { ideal: preExternal.deviceId } })
+            : baseAudio;
+          const rawConstraints = { audio: initialAudio, video: false };
+
+          let acquired;
+          try {
+            acquired = await navigator.mediaDevices.getUserMedia(rawConstraints);
           } catch (primaryErr) {
             if (audioSession) {
               try {
                 audioSession.type = 'play-and-record';
-                return await navigator.mediaDevices.getUserMedia(rawConstraints);
+                acquired = await navigator.mediaDevices.getUserMedia(rawConstraints);
               } catch (_) {}
             }
-            throw primaryErr;
+            if (!acquired) throw primaryErr;
           }
+
+          // After permission is active, re-enumerate: if WebKit landed on the built-in mic while
+          // AirPods or an external headset is connected, explicitly switch to the external input.
+          const postInputs = await listAudioInputs();
+          const track = acquired && acquired.getAudioTracks ? acquired.getAudioTracks()[0] : null;
+          const micLabel = (track && track.label) ? String(track.label) : '';
+          if (isBuiltInMicLabel(micLabel)) {
+            const ext = pickExternalMic(postInputs);
+            if (ext && ext.deviceId) {
+              try {
+                const switched = await navigator.mediaDevices.getUserMedia({
+                  audio: Object.assign({}, baseAudio, { deviceId: { exact: ext.deviceId } }),
+                  video: false,
+                });
+                if (acquired.getTracks) {
+                  acquired.getTracks().forEach(t => { try { t.stop(); } catch (_) {} });
+                }
+                return switched;
+              } catch (_) {
+                // Keep the original working stream if WebKit rejects switching routes.
+              }
+            }
+          }
+          return acquired;
+        }
+
+        let screenWakeLock = null;
+        function releaseWakeLock() {
+          const wl = screenWakeLock;
+          screenWakeLock = null;
+          if (wl && typeof wl.release === 'function') {
+            wl.release().catch(() => {});
+          }
+        }
+        async function requestWakeLock() {
+          if (!navigator.wakeLock || typeof navigator.wakeLock.request !== 'function') return;
+          try {
+            const wl = await navigator.wakeLock.request('screen');
+            screenWakeLock = wl;
+            wl.onrelease = () => { if (screenWakeLock === wl) screenWakeLock = null; };
+          } catch (_) {}
         }
 
         window.startCapture = async () => {
@@ -266,6 +332,7 @@ public enum WebAudioCapturePage {
           const cleanup = (dropContext = false) => {
             if (stopping) return;
             stopping = true;
+            releaseWakeLock();
             clearTimeout(postRollTimer);
             clearInterval(watchdog);
             stopImmediateFn = () => {};
@@ -441,7 +508,9 @@ public enum WebAudioCapturePage {
             lastHeartbeat = performance.now();
             watchdog = setInterval(() => { if (performance.now() - lastHeartbeat > 3000) interrupted('native-heartbeat-expired'); }, 500);
 
-            post({ type: 'started', sampleRate: context.sampleRate, worklet: usingWorklet });
+            const micLabel = (track && track.label) ? String(track.label) : '';
+            post({ type: 'started', sampleRate: context.sampleRate, worklet: usingWorklet, micLabel });
+            requestWakeLock();
           } catch (error) {
             if (stopping) return;
             cleanup(true);

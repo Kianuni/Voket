@@ -276,8 +276,7 @@ extension VoketKeyboardViewController {
     }
 
     func resetReturnDragCueStyle() {
-        returnButton.backgroundColor = frostedKeyFill
-        returnButton.tintColor = .label
+        applyReturnKeyRestStyle()
         let showCue = (coordinator.phase == .startingMic || coordinator.phase == .recording)
             && isTrackingHeroHold
             && canAutoSendForActiveHold

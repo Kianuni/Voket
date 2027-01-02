@@ -28,7 +28,7 @@ final class WebAudioCapture: NSObject {
     static let sampleRate: Double = Double(WAVEncoder.sampleRate)
 
     var onReady: (() -> Void)?
-    var onStarted: (() -> Void)?
+    var onStarted: ((String?) -> Void)?
     var onAudio: ((Data, Float) -> Void)?
     var onEnded: ((EndReason) -> Void)?
 
@@ -38,10 +38,14 @@ final class WebAudioCapture: NSObject {
     private(set) var webViewCreationCount = 0
 
     private var isStopping = false
+    private var receivedAudioFrameInSession = false
+    private var hasAutoHealedDeadMic = false
+    private var pendingAutoHealRestart = false
     private var webView: WKWebView?
     private weak var hostView: UIView?
     private var heartbeat: Timer?
     private var stopFallbackTimer: Timer?
+    private var frameWatchdogTimer: Timer?
 
     override init() {
         super.init()
@@ -72,7 +76,7 @@ final class WebAudioCapture: NSObject {
         to view: UIView,
         ownerID: UUID,
         onReady: @escaping () -> Void,
-        onStarted: @escaping () -> Void,
+        onStarted: @escaping (String?) -> Void,
         onAudio: @escaping (Data, Float) -> Void,
         onEnded: @escaping (EndReason) -> Void
     ) {
@@ -137,6 +141,9 @@ final class WebAudioCapture: NSObject {
         heartbeat = nil
         stopFallbackTimer?.invalidate()
         stopFallbackTimer = nil
+        frameWatchdogTimer?.invalidate()
+        frameWatchdogTimer = nil
+        pendingAutoHealRestart = false
         isReady = false
         existing.evaluateJavaScript("window.releaseIdleAudioEngine && window.releaseIdleAudioEngine(); 0", completionHandler: nil)
         existing.stopLoading()
@@ -150,8 +157,17 @@ final class WebAudioCapture: NSObject {
         guard activeOwnerID == ownerID, isReady, !isCapturing, let webView else { return }
         isCapturing = true
         isStopping = false
+        receivedAudioFrameInSession = false
+        hasAutoHealedDeadMic = false
+        pendingAutoHealRestart = false
         stopFallbackTimer?.invalidate()
         stopFallbackTimer = nil
+        frameWatchdogTimer?.invalidate()
+        frameWatchdogTimer = nil
+        beginJSStart(on: webView)
+    }
+
+    private func beginJSStart(on webView: WKWebView) {
         heartbeat?.invalidate()
         heartbeat = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
@@ -164,6 +180,53 @@ final class WebAudioCapture: NSObject {
                     self?.finish(reason: .failed(VoketL10n.tr("capture.error.start_failed", error.localizedDescription)))
                 }
             }
+        }
+    }
+
+    /// Guards against iOS WebKit resolving `getUserMedia` into a wedged `AudioContext` that delivers 0 frames.
+    /// Automatically recreates the WebView once before failing fast so the user never speaks into a dead mic.
+    private func armDeadMicFrameWatchdog() {
+        frameWatchdogTimer?.invalidate()
+        frameWatchdogTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleDeadMicWatchdogTimeout()
+            }
+        }
+    }
+
+    private func handleDeadMicWatchdogTimeout() {
+        frameWatchdogTimer = nil
+        guard isCapturing, !isStopping, !receivedAudioFrameInSession else { return }
+        if !hasAutoHealedDeadMic, let hostView {
+            hasAutoHealedDeadMic = true
+            pendingAutoHealRestart = true
+            captureLog.warning("no audio frames within 1.2s after started; recreating WKWebView once")
+            destroyCurrentWebView()
+            let created = makeWebView()
+            webView = created
+            hostView.addSubview(created)
+            hostView.sendSubviewToBack(created)
+            created.loadHTMLString(
+                WebAudioCapturePage.makeHTML(sampleRate: WAVEncoder.sampleRate),
+                baseURL: URL(string: "https://keyboard-dictation.invalid/")
+            )
+            return
+        }
+        finish(reason: .failed(VoketL10n.tr("capture.error.no_audio_frames")))
+    }
+
+    private func destroyCurrentWebView() {
+        heartbeat?.invalidate()
+        heartbeat = nil
+        frameWatchdogTimer?.invalidate()
+        frameWatchdogTimer = nil
+        isReady = false
+        if let existing = webView {
+            existing.evaluateJavaScript("stopCaptureImmediate && stopCaptureImmediate(); 0", completionHandler: nil)
+            existing.stopLoading()
+            existing.configuration.userContentController.removeScriptMessageHandler(forName: "capture")
+            existing.removeFromSuperview()
+            webView = nil
         }
     }
 
@@ -194,6 +257,9 @@ final class WebAudioCapture: NSObject {
         heartbeat = nil
         stopFallbackTimer?.invalidate()
         stopFallbackTimer = nil
+        frameWatchdogTimer?.invalidate()
+        frameWatchdogTimer = nil
+        pendingAutoHealRestart = false
         isReady = false
         onReady = nil
         onStarted = nil
@@ -214,6 +280,9 @@ final class WebAudioCapture: NSObject {
         heartbeat = nil
         stopFallbackTimer?.invalidate()
         stopFallbackTimer = nil
+        frameWatchdogTimer?.invalidate()
+        frameWatchdogTimer = nil
+        pendingAutoHealRestart = false
         isStopping = false
         guard isCapturing else { return }
         isCapturing = false
@@ -225,14 +294,26 @@ final class WebAudioCapture: NSObject {
         switch type {
         case "ready":
             isReady = true
-            onReady?()
+            if pendingAutoHealRestart, isCapturing, let webView {
+                pendingAutoHealRestart = false
+                beginJSStart(on: webView)
+            } else {
+                onReady?()
+            }
         case "started":
-            onStarted?()
+            let micLabel = (message["micLabel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            armDeadMicFrameWatchdog()
+            onStarted?(micLabel?.isEmpty == false ? micLabel : nil)
         case "audio":
             guard isCapturing,
                   let base64 = message["data"] as? String,
                   let data = Data(base64Encoded: base64)
             else { return }
+            if !data.isEmpty && !receivedAudioFrameInSession {
+                receivedAudioFrameInSession = true
+                frameWatchdogTimer?.invalidate()
+                frameWatchdogTimer = nil
+            }
             let rms = (message["rms"] as? NSNumber)?.floatValue ?? 0
             onAudio?(data, rms)
         case "flushed":
@@ -263,11 +344,12 @@ extension WebAudioCapture: WKUIDelegate, WKNavigationDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard webView === self.webView else { return }
         isReady = false
-        finish(reason: .interrupted("web-process-terminated"))
-        webView.loadHTMLString(
-            WebAudioCapturePage.makeHTML(sampleRate: WAVEncoder.sampleRate),
-            baseURL: URL(string: "https://keyboard-dictation.invalid/")
-        )
+        if isCapturing || pendingAutoHealRestart {
+            finish(reason: .interrupted("web-process-terminated"))
+        }
+        // Never auto-reload an idle WKWebView after Jetsam termination:
+        // unbounded respawn loops under keyboard memory pressure can freeze the extension.
+        destroyCurrentWebView()
     }
 }
 

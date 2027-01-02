@@ -324,4 +324,62 @@ final class KeyboardInteractionTests: XCTestCase {
         XCTAssertFalse(preview.hasMoreBefore)
         XCTAssertFalse(preview.hasMoreAfter)
     }
+
+    func testVocabularyAliasReplacerBoundariesProtectedSpansAndSelfProtection() {
+        let mappings = [
+            VocabularyMapping(wrong: "压某", right: "YAML"),
+            VocabularyMapping(wrong: "压某配置", right: "YAML 配置"),
+            VocabularyMapping(wrong: "sequel lite", right: "SQLite"),
+            VocabularyMapping(wrong: "ai", right: "AI"),
+            VocabularyMapping(wrong: "mini", right: "Mini"),
+            VocabularyMapping(wrong: "vo kit", right: "Voket"),
+        ]
+
+        // Longest-first CJK match + ASCII case-insensitive word-boundary (does not corrupt "mail")
+        let replaced = VocabularyAliasReplacer.apply(
+            "用压某配置写 Sequel Lite 和 ai，别改 mail，也别改 `压某` 或 https://example.com/sequel lite",
+            mappings: mappings
+        )
+        XCTAssertEqual(
+            replaced,
+            "用YAML 配置写 SQLite 和 AI，别改 mail，也别改 `压某` 或 https://example.com/sequel lite"
+        )
+
+        // Already-correct target term containing another alias is preserved untouched
+        let selfProtected = VocabularyAliasReplacer.apply(
+            "Voket 和 SQLite 不该被二次替换",
+            mappings: [
+                VocabularyMapping(wrong: "SQL", right: "Other"),
+                VocabularyMapping(wrong: "sequel lite", right: "SQLite"),
+            ]
+        )
+        XCTAssertEqual(selfProtected, "Voket 和 SQLite 不该被二次替换")
+    }
+
+    func testSafeDocumentIdentifierAndExternalMicDisplay() {
+        final class NilDocProxy: NSObject {
+            @objc var documentIdentifier: NSUUID? { nil }
+        }
+        final class ValidDocProxy: NSObject {
+            let expected = UUID()
+            @objc var documentIdentifier: NSUUID { expected as NSUUID }
+        }
+        XCTAssertNil(SafeDocumentIdentifier.read(from: NilDocProxy()))
+        XCTAssertNil(SafeDocumentIdentifier.read(from: NSObject()))
+        let valid = ValidDocProxy()
+        XCTAssertEqual(SafeDocumentIdentifier.read(from: valid), valid.expected)
+
+        XCTAssertNil(AudioInputDisplay.externalDisplay(for: nil))
+        XCTAssertNil(AudioInputDisplay.externalDisplay(for: "iPhone Microphone"))
+        XCTAssertNil(AudioInputDisplay.externalDisplay(for: "内置麦克风"))
+
+        let airpods = AudioInputDisplay.externalDisplay(for: "An’s AirPods Pro")
+        XCTAssertEqual(airpods, ExternalMicDisplay(symbolName: "airpodspro", shortName: "AirPods Pro"))
+
+        let zhAirpods = AudioInputDisplay.externalDisplay(for: "小明的AirPods Max")
+        XCTAssertEqual(zhAirpods, ExternalMicDisplay(symbolName: "airpodsmax", shortName: "AirPods Max"))
+
+        let bt = AudioInputDisplay.externalDisplay(for: "Beats Studio")
+        XCTAssertEqual(bt, ExternalMicDisplay(symbolName: "headphones", shortName: "Beats Studio"))
+    }
 }

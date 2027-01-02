@@ -226,4 +226,61 @@ final class WebAudioCaptureTests: XCTestCase {
         XCTAssertEqual(counters[1], 1, "Expected a capture failure")
         XCTAssertEqual(counters[2], counters[0], "Stop every acquired stream on failure")
     }
+
+    @MainActor
+    func testBluetoothExternalMicPreferenceRoutingInWebKit() async throws {
+        let html = WebAudioCapturePage.makeHTML()
+        let start = try XCTUnwrap(html.range(of: "<script>")).upperBound
+        let end = try XCTUnwrap(html.range(of: "</script>")).lowerBound
+        // Simulate pre-permission empty labels, built-in mic acquired initially, then post-grant AirPods discovered -> exact switch!
+        let program = """
+        let granted = false;
+        let builtInStopped = 0;
+        let switchedExactId = '';
+        let startedLabel = '';
+        const window = { webkit: { messageHandlers: { capture: {
+          postMessage: msg => { if (msg.type === 'started') startedLabel = msg.micLabel || ''; }
+        } } } };
+        const navigator = { mediaDevices: {
+          async enumerateDevices() {
+            if (!granted) return [{ kind: 'audioinput', deviceId: '', label: '' }];
+            return [
+              { kind: 'audioinput', deviceId: 'builtin-1', label: 'iPhone Microphone' },
+              { kind: 'audioinput', deviceId: 'airpods-2', label: 'An’s AirPods Pro' },
+            ];
+          },
+          async getUserMedia(constraints) {
+            granted = true;
+            if (constraints.audio && constraints.audio.deviceId && constraints.audio.deviceId.exact) {
+              switchedExactId = constraints.audio.deviceId.exact;
+              const t = { label: 'An’s AirPods Pro', stop() {}, getSettings: () => ({ sampleRate: 24000 }) };
+              return { getAudioTracks: () => [t], getTracks: () => [t] };
+            }
+            const t = { label: 'iPhone Microphone', stop() { builtInStopped += 1; }, getSettings: () => ({ sampleRate: 48000 }) };
+            return { getAudioTracks: () => [t], getTracks: () => [t] };
+          }
+        } };
+        class AudioContext {
+          constructor() { this.sampleRate = 24000; this.state = 'running'; }
+          createGain() { return { gain: { value: 0 }, connect() {} }; }
+          createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+          createScriptProcessor() { return { connect() {}, disconnect() {} }; }
+          suspend() { return Promise.resolve(); }
+          resume() { return Promise.resolve(); }
+          close() { return Promise.resolve(); }
+        }
+        \(html[start..<end])
+        await window.startCapture();
+        window.stopCaptureImmediate();
+        return { builtInStopped, switchedExactId, startedLabel };
+        """
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .nonPersistent()
+        let webView = WKWebView(frame: .zero, configuration: cfg)
+        let raw = try await webView.callAsyncJavaScript(program, arguments: [:], in: nil, contentWorld: .page)
+        let dict = try XCTUnwrap(raw as? [String: Any])
+        XCTAssertEqual((dict["builtInStopped"] as? NSNumber)?.intValue, 1)
+        XCTAssertEqual(dict["switchedExactId"] as? String, "airpods-2")
+        XCTAssertEqual(dict["startedLabel"] as? String, "An’s AirPods Pro")
+    }
 }

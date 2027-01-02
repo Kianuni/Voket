@@ -38,6 +38,7 @@ public final class KeyboardDictationCoordinator {
     public let pipeline: CloudDictationPipeline
     private let standby: RealtimeStandby
     private let pcmSpool = PCMSpoolBuffer()
+    private var streamHighPass = PCM16HighPassFilter()
 
     public private(set) var phase: KeyboardPhase = .loading {
         didSet {
@@ -47,6 +48,7 @@ public final class KeyboardDictationCoordinator {
         }
     }
     public private(set) var activeSettings: VoketSettings
+    public internal(set) var pendingBlockedRecoveryText: String?
     public var autoSubmitReturnOnCompletion = false
     public var pendingAutoStartAfterCaptureReady = false
     public var activeTrailingReplaceTarget: String? { recording?.target.intent.trailingTarget }
@@ -161,11 +163,46 @@ public final class KeyboardDictationCoordinator {
     public func handleViewWillDisappear(isCapturing: Bool) {
         activeDictationToken = nil
         pendingAutoStartAfterCaptureReady = false
+        pendingBlockedRecoveryText = nil
         clearPendingRawRestore()
         tearDownStandbySession()
         if isCapturing {
             recording?.discarded = true
         }
+    }
+
+    /// Synchronously persists any active recording (`>= 0.45s` audible PCM) into `failedVault` when iOS
+    /// fires `NSExtensionHostWillResignActive` / `DidEnterBackground` (e.g. Low Power Mode 30s auto-lock)
+    /// before `viewWillDisappear` finishes, so in-progress speech is never lost.
+    @discardableResult
+    public func handleHostWillResignActive(isCapturing: Bool) -> Bool {
+        activeDictationToken = nil
+        pendingAutoStartAfterCaptureReady = false
+        pendingBlockedRecoveryText = nil
+        clearPendingRawRestore()
+        tearDownStandbySession()
+
+        guard isCapturing, let capture = recording, !capture.discarded else {
+            return false
+        }
+        recording = nil
+        autoSubmitReturnOnCompletion = false
+        let snapshot = pcmSpool.finalizeMappedSnapshot()
+        stopProcessing()
+        phase = .idle
+        defer { snapshot.cleanup() }
+
+        guard WAVEncoder.hasAudibleSpeech(snapshot.data, minDurationSeconds: 0.45) else {
+            return false
+        }
+        let request = DictationRequest(
+            target: capture.target,
+            audio: snapshot,
+            autoSubmit: false,
+            stoppedAt: capture.stopped ?? .now,
+            micStartupMs: capture.micStartupMs
+        )
+        return request.save(in: failedVault, reason: VoketL10n.tr("coordinator.vault.screen_locked_reason")) != nil
     }
 
     public func handleMemoryWarning() {
@@ -198,8 +235,10 @@ public final class KeyboardDictationCoordinator {
         trailingReplaceTarget: String? = nil
     ) throws {
         pendingAutoStartAfterCaptureReady = false
+        pendingBlockedRecoveryText = nil
         stopProcessing()
         pcmSpool.resetForNewRecording()
+        streamHighPass.reset()
         autoSubmitReturnOnCompletion = false
         clearPendingRawRestore()
         let intent = DictationIntent(selection: selectedText, trailingTarget: trailingReplaceTarget)
@@ -243,8 +282,9 @@ public final class KeyboardDictationCoordinator {
             onRequestStopCapture?(false)
             return
         }
-        pcmSpool.append(chunk)
-        stream?.session.appendPCM(chunk)
+        let filtered = streamHighPass.process(chunk)
+        pcmSpool.append(filtered)
+        stream?.session.appendPCM(filtered)
         onAudioLevelChanged?(rms)
         onRecordingDurationChanged?(WAVEncoder.durationSeconds(pcmByteCount: pcmSpool.totalByteCount))
     }
@@ -333,6 +373,7 @@ public final class KeyboardDictationCoordinator {
             return true
         }
         clearPendingRawRestore()
+        pendingBlockedRecoveryText = nil
         autoSubmitReturnOnCompletion = false
         let target = makeTarget(intent, keyboardType: targetKeyboardTypeRawValue)
         activeDictationToken = target.token

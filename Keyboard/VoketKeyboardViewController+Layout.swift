@@ -166,6 +166,46 @@ extension VoketKeyboardViewController {
         retryPillButton.addTarget(self, action: #selector(retryButtonTapped), for: .touchUpInside)
         addTactileFeedback(to: retryPillButton)
 
+        configureRecoveryButtons(compact: false)
+        recoveryInsertButton.hitEdgeInsets = UIEdgeInsets(top: -8, left: -4, bottom: -8, right: -2)
+        recoveryInsertButton.backgroundColor = primaryInkBackground
+        recoveryInsertButton.layer.cornerRadius = 16
+        recoveryInsertButton.layer.cornerCurve = .continuous
+        recoveryInsertButton.layer.borderWidth = 0.6
+        recoveryInsertButton.layer.shadowColor = UIColor.black.cgColor
+        recoveryInsertButton.layer.shadowOpacity = 0.06
+        recoveryInsertButton.layer.shadowRadius = 4
+        recoveryInsertButton.layer.shadowOffset = CGSize(width: 0, height: 1)
+        recoveryInsertButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        recoveryInsertButton.setContentHuggingPriority(.required, for: .horizontal)
+        recoveryInsertButton.addTarget(self, action: #selector(recoveryInsertTapped), for: .touchUpInside)
+        addTactileFeedback(to: recoveryInsertButton)
+
+        recoveryCopyButton.hitEdgeInsets = UIEdgeInsets(top: -8, left: -2, bottom: -8, right: -4)
+        recoveryCopyButton.backgroundColor = frostedKeyFill
+        recoveryCopyButton.layer.cornerRadius = 16
+        recoveryCopyButton.layer.cornerCurve = .continuous
+        recoveryCopyButton.layer.borderWidth = 0.6
+        recoveryCopyButton.layer.shadowColor = UIColor.black.cgColor
+        recoveryCopyButton.layer.shadowOpacity = 0.04
+        recoveryCopyButton.layer.shadowRadius = 4
+        recoveryCopyButton.layer.shadowOffset = CGSize(width: 0, height: 1)
+        recoveryCopyButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        recoveryCopyButton.setContentHuggingPriority(.required, for: .horizontal)
+        recoveryCopyButton.addTarget(self, action: #selector(recoveryCopyTapped), for: .touchUpInside)
+        addTactileFeedback(to: recoveryCopyButton)
+
+        recoveryPillStack.axis = .horizontal
+        recoveryPillStack.alignment = .fill
+        recoveryPillStack.spacing = 5
+        recoveryPillStack.alpha = 0
+        recoveryPillStack.isUserInteractionEnabled = false
+        recoveryPillStack.setContentCompressionResistancePriority(.required, for: .horizontal)
+        recoveryPillStack.setContentHuggingPriority(.required, for: .horizontal)
+        recoveryPillStack.translatesAutoresizingMaskIntoConstraints = false
+        recoveryPillStack.addArrangedSubview(recoveryInsertButton)
+        recoveryPillStack.addArrangedSubview(recoveryCopyButton)
+
         livePreviewCard.backgroundColor = frostedPreviewFill
         livePreviewCard.layer.cornerRadius = 16
         livePreviewCard.layer.cornerCurve = .continuous
@@ -203,10 +243,40 @@ extension VoketKeyboardViewController {
         liveTimerLabel.setContentHuggingPriority(.required, for: .horizontal)
         liveTimerLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        liveMicBadgeIcon.tintColor = mutedCaptionColor
+        liveMicBadgeIcon.contentMode = .scaleAspectFit
+        liveMicBadgeIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
+        liveMicBadgeIcon.setContentHuggingPriority(.required, for: .horizontal)
+
+        liveMicBadgeLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        liveMicBadgeLabel.textColor = mutedCaptionColor
+        liveMicBadgeLabel.numberOfLines = 1
+        liveMicBadgeLabel.lineBreakMode = .byTruncatingTail
+        liveMicBadgeLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        liveMicBadgeLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        liveMicBadgeStack.axis = .horizontal
+        liveMicBadgeStack.alignment = .center
+        liveMicBadgeStack.spacing = 3
+        liveMicBadgeStack.isHidden = true
+        liveMicBadgeStack.isUserInteractionEnabled = false
+        liveMicBadgeStack.addArrangedSubview(liveMicBadgeIcon)
+        liveMicBadgeStack.addArrangedSubview(liveMicBadgeLabel)
+
+        liveRightMetaStack.axis = .horizontal
+        liveRightMetaStack.alignment = .center
+        liveRightMetaStack.spacing = 6
+        liveRightMetaStack.isUserInteractionEnabled = false
+        liveRightMetaStack.setContentCompressionResistancePriority(.required, for: .horizontal)
+        liveRightMetaStack.setContentHuggingPriority(.required, for: .horizontal)
+        liveRightMetaStack.translatesAutoresizingMaskIntoConstraints = false
+        liveRightMetaStack.addArrangedSubview(liveMicBadgeStack)
+        liveRightMetaStack.addArrangedSubview(liveTimerLabel)
+
         livePreviewCard.addSubview(livePreviewDot)
         livePreviewCard.addSubview(liveLockIconView)
         livePreviewCard.addSubview(livePreviewLabel)
-        livePreviewCard.addSubview(liveTimerLabel)
+        livePreviewCard.addSubview(liveRightMetaStack)
 
         configureDockCircleButton(undoButton, systemName: "arrow.uturn.backward", pointSize: 15)
         undoButton.addTarget(self, action: #selector(undoTouchDown(_:forEvent:)), for: .touchDown)
@@ -301,7 +371,7 @@ extension VoketKeyboardViewController {
         addTactileFeedback(to: returnButton)
 
         for sub in [
-            brandStack, modePill, retryPillButton, dismissButton, topCaptionLabel, livePreviewCard,
+            brandStack, modePill, retryPillButton, recoveryPillStack, dismissButton, topCaptionLabel, livePreviewCard,
             haloRingView, undoButton, spaceButton, cancelButton,
             recordButton, backspaceButton, returnButton,
         ] {
@@ -315,9 +385,11 @@ extension VoketKeyboardViewController {
 
         let trailingToMode = topCaptionLabel.trailingAnchor.constraint(lessThanOrEqualTo: modePill.leadingAnchor, constant: -10)
         let trailingToRetry = topCaptionLabel.trailingAnchor.constraint(lessThanOrEqualTo: retryPillButton.leadingAnchor, constant: -10)
+        let trailingToRecovery = topCaptionLabel.trailingAnchor.constraint(lessThanOrEqualTo: recoveryPillStack.leadingAnchor, constant: -8)
         let trailingToDismiss = topCaptionLabel.trailingAnchor.constraint(lessThanOrEqualTo: dismissButton.leadingAnchor, constant: -10)
         captionTrailingToModePill = trailingToMode
         captionTrailingToRetryPill = trailingToRetry
+        captionTrailingToRecoveryPill = trailingToRecovery
         captionTrailingToDismiss = trailingToDismiss
         trailingToMode.isActive = true
 
@@ -343,6 +415,10 @@ extension VoketKeyboardViewController {
             retryPillButton.trailingAnchor.constraint(equalTo: dismissButton.leadingAnchor, constant: -7),
             retryPillButton.heightAnchor.constraint(equalToConstant: 32),
 
+            recoveryPillStack.centerYAnchor.constraint(equalTo: livePreviewCard.centerYAnchor),
+            recoveryPillStack.trailingAnchor.constraint(equalTo: dismissButton.leadingAnchor, constant: -7),
+            recoveryPillStack.heightAnchor.constraint(equalToConstant: 32),
+
             topCaptionLabel.centerYAnchor.constraint(equalTo: livePreviewCard.centerYAnchor),
             topCaptionLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 18),
 
@@ -355,11 +431,11 @@ extension VoketKeyboardViewController {
             liveLockIconView.centerYAnchor.constraint(equalTo: livePreviewDot.centerYAnchor),
 
             livePreviewLabel.leadingAnchor.constraint(equalTo: livePreviewDot.trailingAnchor, constant: 9),
-            livePreviewLabel.trailingAnchor.constraint(equalTo: liveTimerLabel.leadingAnchor, constant: -9),
+            livePreviewLabel.trailingAnchor.constraint(equalTo: liveRightMetaStack.leadingAnchor, constant: -9),
             livePreviewLabel.centerYAnchor.constraint(equalTo: livePreviewCard.centerYAnchor),
 
-            liveTimerLabel.trailingAnchor.constraint(equalTo: livePreviewCard.trailingAnchor, constant: -14),
-            liveTimerLabel.centerYAnchor.constraint(equalTo: livePreviewCard.centerYAnchor),
+            liveRightMetaStack.trailingAnchor.constraint(equalTo: livePreviewCard.trailingAnchor, constant: -14),
+            liveRightMetaStack.centerYAnchor.constraint(equalTo: livePreviewCard.centerYAnchor),
 
             undoButton.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 15),
             undoButton.centerYAnchor.constraint(equalTo: recordButton.centerYAnchor),
@@ -435,6 +511,42 @@ extension VoketKeyboardViewController {
         retryPillButton.configuration = config
     }
 
+    func configureRecoveryButtons(compact: Bool) {
+        let horizontalInset: CGFloat = compact ? 8 : 10
+        var insertConfig = UIButton.Configuration.plain()
+        insertConfig.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: horizontalInset, bottom: 0, trailing: horizontalInset)
+        insertConfig.baseForegroundColor = primaryInkForeground
+        insertConfig.titleLineBreakMode = .byClipping
+        var insertAttr = AttributeContainer()
+        insertAttr.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        insertConfig.attributedTitle = AttributedString(VoketL10n.tr("keyboard.action.insert"), attributes: insertAttr)
+        recoveryInsertButton.configuration = insertConfig
+
+        var copyConfig = UIButton.Configuration.plain()
+        copyConfig.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: horizontalInset, bottom: 0, trailing: horizontalInset)
+        copyConfig.baseForegroundColor = .label
+        copyConfig.titleLineBreakMode = .byClipping
+        var copyAttr = AttributeContainer()
+        copyAttr.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        copyConfig.attributedTitle = AttributedString(VoketL10n.tr("keyboard.action.copy"), attributes: copyAttr)
+        recoveryCopyButton.configuration = copyConfig
+    }
+
+    func updateLiveMicBadge() {
+        let isCapturingVoice = (coordinator.phase == .startingMic || coordinator.phase == .recording)
+        guard isCapturingVoice, !isTrackpadMode, let display = activeExternalMicDisplay else {
+            liveMicBadgeStack.isHidden = true
+            return
+        }
+        liveMicBadgeIcon.image = UIImage(
+            systemName: display.symbolName,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+        )
+        liveMicBadgeLabel.text = display.shortName
+        liveMicBadgeLabel.isHidden = (isCompactWidthLayout == true)
+        liveMicBadgeStack.isHidden = false
+    }
+
     func applyCompactWidthMetricsIfNeeded() {
         let width = view.bounds.width
         guard width > 0 else { return }
@@ -444,6 +556,8 @@ extension VoketKeyboardViewController {
         processingStack.spacing = compact ? 4 : 6
         processingCancelLabel.font = .systemFont(ofSize: compact ? 13 : 14, weight: .medium)
         configureRetryPillButton(compact: compact)
+        configureRecoveryButtons(compact: compact)
+        updateLiveMicBadge()
     }
 
     func refreshLayerBorders() {
@@ -451,9 +565,16 @@ extension VoketKeyboardViewController {
         recordButton.layer.borderColor = heroSpecularRimColor.cgColor
         retryPillButton.layer.borderColor = heroSpecularRimColor.cgColor
         retryPillButton.setNeedsUpdateConfiguration()
+        recoveryInsertButton.layer.borderColor = heroSpecularRimColor.cgColor
+        recoveryInsertButton.setNeedsUpdateConfiguration()
+        recoveryCopyButton.layer.borderColor = subtleBorderColor.cgColor
+        recoveryCopyButton.setNeedsUpdateConfiguration()
         modePill.layer.borderColor = subtleBorderColor.cgColor
-        for key in [dismissButton, undoButton, spaceButton, cancelButton, backspaceButton, returnButton] {
+        for key in [dismissButton, undoButton, spaceButton, cancelButton, backspaceButton] {
             key.layer.borderColor = subtleBorderColor.cgColor
+        }
+        if activeDragZone != .autoSend {
+            applyReturnKeyRestStyle()
         }
     }
 
@@ -536,10 +657,26 @@ extension VoketKeyboardViewController {
             symbolName = "return"
             isPrimaryCommit = false
         }
+        isPrimaryCommitReturnKey = isPrimaryCommit
         returnButton.setImage(
             UIImage(systemName: symbolName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: isPrimaryCommit ? .semibold : .medium)),
             for: .normal
         )
+        if activeDragZone != .autoSend {
+            applyReturnKeyRestStyle()
+        }
+    }
+
+    func applyReturnKeyRestStyle() {
+        if isPrimaryCommitReturnKey {
+            returnButton.backgroundColor = primaryInkBackground
+            returnButton.tintColor = primaryInkForeground
+            returnButton.layer.borderColor = heroSpecularRimColor.cgColor
+        } else {
+            returnButton.backgroundColor = frostedKeyFill
+            returnButton.tintColor = .label
+            returnButton.layer.borderColor = subtleBorderColor.cgColor
+        }
     }
 
     func renderLivePreview() {
@@ -633,7 +770,11 @@ extension VoketKeyboardViewController {
             && AVAudioApplication.shared.recordPermission == .granted
             && settings.hasValidASREndpoint
             && !coordinator.configStore.resolvedAPIKeys(for: settings).asrKey.isEmpty
+        let showRecoveryPills = !showTopPreviewCard
+            && phase == .idle
+            && coordinator.pendingBlockedRecoveryText != nil
         let showRetryPill = !showTopPreviewCard
+            && !showRecoveryPills
             && phase == .idle
             && canTriggerSavedRetry
             && coordinator.failedVault.peekValidMeta() != nil
@@ -645,7 +786,7 @@ extension VoketKeyboardViewController {
             isShowingErrorCaption = isError && !statusMessage.isEmpty
             if isShowingErrorCaption {
                 topCaptionLabel.textColor = .systemRed
-            } else if coordinator.pendingRawRestore != nil || showRetryPill {
+            } else if coordinator.pendingRawRestore != nil || showRetryPill || showRecoveryPills {
                 topCaptionLabel.textColor = .label
             } else {
                 topCaptionLabel.textColor = mutedCaptionColor
@@ -669,18 +810,24 @@ extension VoketKeyboardViewController {
 
         topCaptionLabel.isUserInteractionEnabled = !showTopPreviewCard && hasCaption && (coordinator.pendingRawRestore != nil || showRetryPill)
         retryPillButton.isUserInteractionEnabled = showRetryPill
-        modePill.isUserInteractionEnabled = !showTopPreviewCard && !showErrorBanner && !showRetryPill
+        recoveryPillStack.isUserInteractionEnabled = showRecoveryPills
+        recoveryInsertButton.isHidden = (textDocumentProxy.isSecureTextEntry == true)
+        modePill.isUserInteractionEnabled = !showTopPreviewCard && !showErrorBanner && !showRetryPill && !showRecoveryPills
 
         captionTrailingToModePill?.isActive = false
         captionTrailingToRetryPill?.isActive = false
+        captionTrailingToRecoveryPill?.isActive = false
         captionTrailingToDismiss?.isActive = false
-        if showRetryPill {
+        if showRecoveryPills {
+            captionTrailingToRecoveryPill?.isActive = true
+        } else if showRetryPill {
             captionTrailingToRetryPill?.isActive = true
         } else if showErrorBanner {
             captionTrailingToDismiss?.isActive = true
         } else {
             captionTrailingToModePill?.isActive = true
         }
+        updateLiveMicBadge()
 
         let applyVisuals = {
             self.recordButton.backgroundColor = phase == .loading ? UIColor.systemGray3 : self.primaryInkBackground
@@ -702,7 +849,8 @@ extension VoketKeyboardViewController {
             self.brandStack.alpha = (showTopPreviewCard || hasCaption) ? 0 : 1
             self.topCaptionLabel.alpha = (!showTopPreviewCard && hasCaption) ? 1 : 0
             self.retryPillButton.alpha = showRetryPill ? 1 : 0
-            self.modePill.alpha = (showErrorBanner || showRetryPill) ? 0 : topChromeAlpha
+            self.recoveryPillStack.alpha = showRecoveryPills ? 1 : 0
+            self.modePill.alpha = (showErrorBanner || showRetryPill || showRecoveryPills) ? 0 : topChromeAlpha
             self.dismissButton.alpha = topChromeAlpha
 
             self.livePreviewCard.alpha = showTopPreviewCard ? 1 : 0
@@ -792,7 +940,7 @@ extension VoketKeyboardViewController {
             let canUndo = isIdle && !isTrackpadMode && coordinator.canExecuteUndo(
                 documentContextBeforeInput: textDocumentProxy.documentContextBeforeInput,
                 selectedText: currentSelectedText(),
-                currentDocumentIdentifier: textDocumentProxy.documentIdentifier
+                currentDocumentIdentifier: safeDocumentIdentifier()
             )
             undoButton.isEnabled = canUndo
             if isIdle && !isTrackpadMode {

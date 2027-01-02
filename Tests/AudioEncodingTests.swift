@@ -221,4 +221,92 @@ final class AudioEncodingTests: XCTestCase {
             XCTAssertEqual(trimmed.count, 2, "Expected exact single-sample trim at index \(targetIdx)")
         }
     }
+
+    func testHighPassFilterAttenuatesDCAndRumbleWhilePreservingSpeech() {
+        let sampleCount = 8_000 // 0.5s @ 16 kHz
+        func makeSignal(_ generator: (Int) -> Double) -> Data {
+            var data = Data(count: sampleCount * 2)
+            data.withUnsafeMutableBytes { raw in
+                let dst = raw.bindMemory(to: Int16.self)
+                for i in 0..<sampleCount {
+                    dst[i] = Int16(max(-32768.0, min(32767.0, generator(i).rounded()))).littleEndian
+                }
+            }
+            return data
+        }
+        func rmsTail(_ data: Data) -> Double {
+            let startSample = 1_600 // skip initial transient
+            var sumSq = 0.0
+            let count = sampleCount - startSample
+            data.withUnsafeBytes { raw in
+                for i in startSample..<sampleCount {
+                    let s = Double(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: i * 2, as: Int16.self)))
+                    sumSq += s * s
+                }
+            }
+            return sqrt(sumSq / Double(count))
+        }
+
+        // 1. Pure DC offset (+8000) -> collapses near zero
+        let dcFiltered = PCM16HighPassFilter.filter(makeSignal { _ in 8_000.0 })
+        XCTAssertLessThan(rmsTail(dcFiltered), 20.0)
+
+        // 2. 25 Hz rumble -> strongly attenuated (> 10 dB down)
+        let rumble = makeSignal { i in 10_000.0 * sin(2.0 * .pi * 25.0 * Double(i) / 16_000.0) }
+        let rumbleFiltered = PCM16HighPassFilter.filter(rumble)
+        XCTAssertLessThan(rmsTail(rumbleFiltered) / rmsTail(rumble), 0.30)
+
+        // 3. 500 Hz speech band -> preserved (> 95% amplitude) and chunked stream matches one-shot exactly
+        let speech = makeSignal { i in 10_000.0 * sin(2.0 * .pi * 500.0 * Double(i) / 16_000.0) }
+        let oneShot = PCM16HighPassFilter.filter(speech)
+        XCTAssertGreaterThan(rmsTail(oneShot) / rmsTail(speech), 0.95)
+
+        var streaming = PCM16HighPassFilter()
+        var stitched = Data()
+        var offset = 0
+        while offset < speech.count {
+            let end = min(speech.count, offset + 1_024)
+            stitched.append(streaming.process(speech[offset..<end]))
+            offset = end
+        }
+        XCTAssertEqual(stitched, oneShot)
+    }
+
+    func testPCMNormalizerLiftsQuietAudioWithoutClippingAndSkipsNormalVolume() {
+        let sampleCount = 4_000
+        func makeSine(amplitude: Double) -> Data {
+            var data = Data(count: sampleCount * 2)
+            data.withUnsafeMutableBytes { raw in
+                let dst = raw.bindMemory(to: Int16.self)
+                for i in 0..<sampleCount {
+                    dst[i] = Int16((amplitude * sin(2.0 * .pi * 440.0 * Double(i) / 16_000.0)).rounded()).littleEndian
+                }
+            }
+            return data
+        }
+        func peakAbs(_ data: Data) -> Int {
+            var peak = 0
+            data.withUnsafeBytes { raw in
+                for i in 0..<(data.count / 2) {
+                    let s = abs(Int(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: i * 2, as: Int16.self))))
+                    if s > peak { peak = s }
+                }
+            }
+            return peak
+        }
+
+        // Quiet WebKit mic (~ -35 dBFS, amp 800) -> lifted cleanly (~+12 dB, ~4x) without clipping
+        let quiet = makeSine(amplitude: 800)
+        let boosted = PCM16Normalizer.normalize(quiet)
+        XCTAssertGreaterThan(boosted.appliedGainDB, 10.0)
+        XCTAssertLessThanOrEqual(boosted.appliedGainDB, 12.01)
+        XCTAssertGreaterThan(peakAbs(boosted.data), 2_800)
+        XCTAssertLessThanOrEqual(peakAbs(boosted.data), 29_300)
+
+        // Normal speech (~ -12 dBFS, amp 12_000) -> zero-copy untouched
+        let normal = makeSine(amplitude: 12_000)
+        let untouched = PCM16Normalizer.normalize(normal)
+        XCTAssertEqual(untouched.appliedGainDB, 0.0)
+        XCTAssertEqual(untouched.data, normal)
+    }
 }

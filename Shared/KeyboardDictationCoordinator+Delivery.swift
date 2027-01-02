@@ -64,6 +64,7 @@ extension KeyboardDictationCoordinator {
     ) {
         failedVault.clear()
         clearPendingRawRestore()
+        pendingBlockedRecoveryText = nil
         let context = insertionContext(for: request.target)
         revokeInsertion(for: request.target)
         let isSnippet = outcome.expandedSnippetTrigger != nil
@@ -71,7 +72,9 @@ extension KeyboardDictationCoordinator {
         recordHistory(finalText)
 
         guard context.allowed else {
-            onCompletion?(.blockedByTargetSwitch(showNoticeIfVisible: context.hasWindow && !finalText.isEmpty))
+            let showNotice = context.hasWindow && !finalText.isEmpty
+            pendingBlockedRecoveryText = showNotice ? finalText : nil
+            onCompletion?(.blockedByTargetSwitch(showNoticeIfVisible: showNotice))
             return
         }
         let intent = request.target.intent

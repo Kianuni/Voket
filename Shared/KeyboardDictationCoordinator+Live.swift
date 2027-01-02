@@ -30,13 +30,19 @@ extension KeyboardDictationCoordinator {
         }
 
         try Task.checkCancellation()
-        let transcript = result.finalText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawTranscript = result.finalText.trimmingCharacters(in: .whitespacesAndNewlines)
         let audioSeconds = WAVEncoder.durationSeconds(pcmByteCount: request.audio.data.count)
         let intent = request.target.intent
+        let snippet = VoiceSnippetMatcher.matchDictation(
+            utterance: rawTranscript, isEditing: intent != .dictate, in: settings.voiceSnippets
+        )
+        let transcript = snippet == nil
+            ? VocabularyAliasReplacer.apply(rawTranscript, mappings: settings.parsedVocabularyDetail.mappings)
+            : rawTranscript
         var edit: CloudTextResponse?
         var editMs = 0
         // Gemini edits inside the live session. Other streams return the spoken command.
-        if settings.asrProvider != .gemini, !transcript.isEmpty, let source = intent.source, !source.isEmpty {
+        if snippet == nil, settings.asrProvider != .gemini, !transcript.isEmpty, let source = intent.source, !source.isEmpty {
             let key = intent.trailingTarget == nil ? "coordinator.preview.applying_edit" : "coordinator.preview.revising_last"
             onLivePreviewChanged?(VoketL10n.tr(key), true)
             let start = ContinuousClock.now
@@ -56,18 +62,15 @@ extension KeyboardDictationCoordinator {
                     asrMs: result.postStopMs,
                     cleanupMs: elapsed,
                     totalMs: result.postStopMs + elapsed,
-                    rawTranscript: transcript,
+                    rawTranscript: rawTranscript,
                     finalText: "",
                     errorMessage: error.localizedDescription
                 ))
                 throw error
             }
         }
-        let snippet = VoiceSnippetMatcher.matchDictation(
-            utterance: transcript, isEditing: intent != .dictate, in: settings.voiceSnippets
-        )
         let outcome = DictationOutcome(
-            rawTranscript: transcript,
+            rawTranscript: rawTranscript,
             finalText: snippet?.content ?? edit?.text ?? transcript,
             audioSeconds: audioSeconds,
             asrMs: result.postStopMs,
